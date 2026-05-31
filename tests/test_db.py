@@ -1,0 +1,75 @@
+import os
+import sqlite3
+import tempfile
+import pytest
+from sepa_screener.data.db import init_db, upsert_stock, upsert_score, get_latest_scores, get_last_run_info, log_run_start, log_run_complete
+
+@pytest.fixture
+def tmp_db():
+    with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as f:
+        path = f.name
+    conn = init_db(path)
+    yield conn
+    conn.close()
+    os.unlink(path)
+
+def test_init_db_creates_tables(tmp_db):
+    conn = tmp_db
+    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tables = {row[0] for row in cursor.fetchall()}
+    assert 'stocks' in tables
+    assert 'daily_scores' in tables
+    assert 'price_cache' in tables
+    assert 'fundamentals_cache' in tables
+    assert 'run_log' in tables
+
+def test_upsert_stock(tmp_db):
+    upsert_stock(tmp_db, 'TCS', 'Tata Consultancy Services', 'IT', 'Software', 'B')
+    row = tmp_db.execute("SELECT * FROM stocks WHERE symbol='TCS'").fetchone()
+    assert row is not None
+    assert row[1] == 'Tata Consultancy Services'
+
+def test_upsert_stock_updates_on_conflict(tmp_db):
+    upsert_stock(tmp_db, 'TCS', 'Old Name', 'IT', 'Software', 'B')
+    upsert_stock(tmp_db, 'TCS', 'Tata Consultancy Services', 'IT', 'Software', 'A')
+    rows = tmp_db.execute("SELECT * FROM stocks WHERE symbol='TCS'").fetchall()
+    assert len(rows) == 1
+    assert rows[0][1] == 'Tata Consultancy Services'
+
+def test_upsert_score_and_read(tmp_db):
+    record = {
+        'symbol': 'TCS', 'date': '2026-05-31',
+        'score_momentum': 17, 'score_technical': 22,
+        'score_fundamental': 20, 'score_company': 10, 'score_regime': 15,
+        'total_score': 84, 'signal': 'BUY',
+        'trend_template_count': 8, 'vcp_contractions': 2, 'vcp_confidence': 'MED',
+        'code33_quarters': 3, 'eps_surprise_pct': 12.5, 'quality_flags': 0,
+        'data_missing': 0,
+    }
+    upsert_score(tmp_db, record)
+    rows = get_latest_scores(tmp_db, '2026-05-31')
+    assert len(rows) == 1
+    assert rows[0]['signal'] == 'BUY'
+    assert rows[0]['total_score'] == 84
+
+def test_upsert_score_replaces_same_date(tmp_db):
+    record = {'symbol': 'TCS', 'date': '2026-05-31', 'score_momentum': 10,
+              'score_technical': 10, 'score_fundamental': 10, 'score_company': 10,
+              'score_regime': 10, 'total_score': 50, 'signal': 'HOLD',
+              'trend_template_count': 6, 'vcp_contractions': 0, 'vcp_confidence': 'LOW',
+              'code33_quarters': 1, 'eps_surprise_pct': None, 'quality_flags': 1,
+              'data_missing': 0}
+    upsert_score(tmp_db, record)
+    record['total_score'] = 75
+    record['signal'] = 'BUY'
+    upsert_score(tmp_db, record)
+    rows = get_latest_scores(tmp_db, '2026-05-31')
+    assert rows[0]['total_score'] == 75
+
+def test_run_log(tmp_db):
+    run_id = log_run_start(tmp_db)
+    assert run_id is not None
+    log_run_complete(tmp_db, run_id, stocks_processed=450, errors=['BADSTOCK'])
+    info = get_last_run_info(tmp_db)
+    assert info['stocks_processed'] == 450
+    assert info['status'] == 'success'
