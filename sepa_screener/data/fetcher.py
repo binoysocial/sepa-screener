@@ -45,7 +45,13 @@ def fetch_prices(yf_symbols: list[str], period: str = "1y") -> dict[str, pd.Data
     if len(yf_symbols) == 1:
         sym = yf_symbols[0]
         if not raw.empty:
-            result[sym] = raw.copy()
+            df = raw.copy()
+            # Flatten MultiIndex columns produced by newer yfinance versions
+            if isinstance(df.columns, pd.MultiIndex):
+                df = df[sym] if sym in df.columns.get_level_values(0) else df
+                if isinstance(df.columns, pd.MultiIndex):
+                    df.columns = df.columns.droplevel(0)
+            result[sym] = df
     else:
         for sym in yf_symbols:
             try:
