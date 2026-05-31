@@ -1,0 +1,247 @@
+import streamlit as st
+import pandas as pd
+import plotly.graph_objects as go
+from pathlib import Path
+from datetime import datetime, timedelta
+
+from sepa_screener.data.db import init_db, get_latest_scores, get_last_run_info, get_price_history
+from sepa_screener.scheduler import start_scheduler, run_pipeline
+
+DB_PATH = Path(__file__).parent / 'sepa.db'
+
+SIGNAL_COLORS = {
+    'STRONG BUY': '#00C853',
+    'BUY': '#69F0AE',
+    'WATCHLIST': '#FFD600',
+    'HOLD': '#FF6D00',
+    'AVOID': '#D50000',
+}
+
+SIGNAL_ORDER = ['STRONG BUY', 'BUY', 'WATCHLIST', 'HOLD', 'AVOID']
+
+
+@st.cache_resource
+def get_db():
+    return init_db(str(DB_PATH))
+
+@st.cache_resource
+def get_scheduler():
+    return start_scheduler()
+
+
+def color_signal(val):
+    color = SIGNAL_COLORS.get(val, '#888888')
+    return f'background-color: {color}; color: black; font-weight: bold; border-radius: 4px;'
+
+
+def main():
+    st.set_page_config(page_title='SEPA Screener', layout='wide', page_icon='📈')
+    conn = get_db()
+    scheduler = get_scheduler()
+
+    # ── Stale data warning ──────────────────────────────────────────────────
+    run_info = get_last_run_info(conn)
+    if run_info:
+        last_run = datetime.fromisoformat(run_info['completed_at']) if run_info.get('completed_at') else None
+        if last_run and datetime.now() - last_run > timedelta(hours=24):
+            st.warning(f"⚠️ Data may be stale — last updated {last_run.strftime('%Y-%m-%d %H:%M')}")
+        elif last_run:
+            st.caption(f"Last updated: {last_run.strftime('%Y-%m-%d %H:%M IST')} | {run_info.get('stocks_processed', 0)} stocks processed")
+    else:
+        st.info("No data yet. Run the pipeline to fetch and score stocks.")
+
+    st.title('📈 SEPA Stock Screener — NSE India')
+
+    # ── Sidebar ─────────────────────────────────────────────────────────────
+    with st.sidebar:
+        st.header('Filters')
+
+        selected_signals = st.multiselect(
+            'Signal',
+            options=SIGNAL_ORDER,
+            default=['STRONG BUY', 'BUY', 'WATCHLIST'],
+        )
+
+        min_score = st.slider('Minimum Score', min_value=0, max_value=100, value=0)
+
+        all_scores = get_latest_scores(conn)
+        sectors = sorted({r.get('sector', '') for r in all_scores if r.get('sector')})
+        selected_sector = st.selectbox('Sector', ['All'] + sectors)
+
+        st.divider()
+        st.subheader('Pipeline')
+
+        next_run = scheduler.get_job('sepa_daily')
+        if next_run and next_run.next_run_time:
+            st.caption(f"Next run: {next_run.next_run_time.strftime('%Y-%m-%d %H:%M IST')}")
+
+        if st.button('▶ Run Now', type='primary'):
+            with st.spinner('Running pipeline... (~15-25 min for full Nifty 500)'):
+                run_pipeline()
+            st.success('Pipeline complete!')
+            st.rerun()
+
+    # ── Load and filter data ─────────────────────────────────────────────────
+    rows = get_latest_scores(conn)
+    if not rows:
+        st.info("No scores yet. Click 'Run Now' in the sidebar to fetch data.")
+        return
+
+    df = pd.DataFrame(rows)
+
+    if selected_signals:
+        df = df[df['signal'].isin(selected_signals)]
+
+    df = df[df['total_score'] >= min_score]
+
+    if selected_sector != 'All':
+        df = df[df['sector'] == selected_sector]
+
+    df = df.sort_values('total_score', ascending=False).reset_index(drop=True)
+
+    # ── Regime banner ────────────────────────────────────────────────────────
+    if not df.empty:
+        regime_pts = df['score_regime'].iloc[0]
+        if regime_pts == 15:
+            regime_label, regime_color = 'Bull Market', '#00C853'
+        elif regime_pts == 10:
+            regime_label, regime_color = 'Late-Stage Bull', '#FFD600'
+        elif regime_pts == 5:
+            regime_label, regime_color = 'Correction', '#FF6D00'
+        else:
+            regime_label, regime_color = 'Bear Market', '#D50000'
+        st.markdown(
+            f'<div style="background:{regime_color};padding:8px 16px;border-radius:6px;'
+            f'color:black;font-weight:bold;margin-bottom:12px">Market Regime: {regime_label}</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.subheader(f'Results — {len(df)} stocks')
+
+    # ── Display table ────────────────────────────────────────────────────────
+    display_cols = {
+        'symbol': 'Symbol', 'name': 'Name', 'signal': 'Signal',
+        'total_score': 'Score', 'score_momentum': 'Momentum',
+        'score_technical': 'Technical', 'score_fundamental': 'Fundamental',
+        'score_company': 'Company', 'score_regime': 'Regime',
+        'vcp_contractions': 'VCP Contractions', 'code33_quarters': 'Code33 Qtrs',
+    }
+    available_cols = [c for c in display_cols if c in df.columns]
+    df_display = df[available_cols].rename(columns=display_cols)
+
+    styled = df_display.style.map(color_signal, subset=['Signal'])
+    st.dataframe(styled, use_container_width=True, height=500)
+
+    # ── Stock detail selector ────────────────────────────────────────────────
+    st.divider()
+    st.subheader('Stock Detail')
+    if not df.empty:
+        selected_symbol = st.selectbox(
+            'Select stock',
+            options=df['symbol'].tolist(),
+            format_func=lambda s: f"{s} — {df.loc[df['symbol']==s,'name'].iloc[0] if 'name' in df.columns and not df.loc[df['symbol']==s,'name'].empty else s}",
+        )
+        _render_detail(conn, df, selected_symbol)
+
+
+def _render_detail(conn, df: pd.DataFrame, symbol: str):
+    row = df[df['symbol'] == symbol].iloc[0].to_dict()
+
+    col1, col2 = st.columns([1, 2])
+
+    with col1:
+        st.markdown(f"### {symbol}")
+        signal = row.get('signal', 'N/A')
+        color = SIGNAL_COLORS.get(signal, '#888')
+        st.markdown(
+            f'<span style="background:{color};padding:6px 14px;border-radius:6px;'
+            f'color:black;font-weight:bold;font-size:18px">{signal}</span>',
+            unsafe_allow_html=True,
+        )
+        st.metric('Total Score', f"{row.get('total_score', 0)}/100")
+
+        # Score breakdown bar chart
+        cats = ['Momentum', 'Technical', 'Fundamental', 'Company', 'Regime']
+        pts = [
+            row.get('score_momentum', 0),
+            row.get('score_technical', 0),
+            row.get('score_fundamental', 0),
+            row.get('score_company', 0),
+            row.get('score_regime', 0),
+        ]
+        maxes = [20, 25, 25, 15, 15]
+        fig = go.Figure(go.Bar(
+            x=pts, y=cats, orientation='h',
+            text=[f"{p}/{m}" for p, m in zip(pts, maxes)],
+            textposition='outside',
+            marker_color=['#4CAF50' if p/m >= 0.7 else '#FFC107' if p/m >= 0.4 else '#F44336'
+                          for p, m in zip(pts, maxes)],
+        ))
+        fig.update_layout(xaxis_range=[0, 25], height=250, margin=dict(l=0, r=20, t=10, b=0))
+        st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        # Trend Template checklist
+        st.markdown('**Trend Template (8 Criteria)**')
+        tt_count = row.get('trend_template_count', 0)
+        criteria_labels = [
+            'Price > 150dma & 200dma',
+            '150dma > 200dma',
+            '200dma slope rising ≥1 month',
+            '50dma > 150dma & 200dma',
+            'Price > 50dma',
+            'Price ≥ 130% of 52-week low',
+            'Price ≥ 75% of 52-week high',
+            'RS Rank ≥ 70',
+        ]
+        for i, label in enumerate(criteria_labels):
+            icon = '✅' if i < tt_count else '❌'
+            st.markdown(f"{icon} {label}")
+
+        st.divider()
+        vcp_c = row.get('vcp_contractions', 0)
+        vcp_conf = row.get('vcp_confidence', 'LOW')
+        st.markdown(f"**VCP Detection:** {vcp_c} contractions — Confidence: `{vcp_conf}`")
+        st.caption("VCP requires human confirmation before trading.")
+
+        code33 = row.get('code33_quarters', 0)
+        surprise = row.get('eps_surprise_pct')
+        flags = row.get('quality_flags', 0)
+        st.markdown(f"**Code 33:** {code33}/3 qualifying quarters")
+        if surprise is not None:
+            st.markdown(f"**EPS Surprise (YoY):** {surprise:+.1f}%")
+        if flags > 0:
+            st.warning(f"⚠️ Earnings quality flags: {flags} detected")
+        else:
+            st.success("✅ Earnings quality: clean")
+
+    # Price chart
+    st.divider()
+    price_rows = get_price_history(conn, symbol)
+    if price_rows:
+        price_df = pd.DataFrame(price_rows)
+        price_df['date'] = pd.to_datetime(price_df['date'])
+        price_df = price_df.sort_values('date')
+        price_df['ma50'] = price_df['close'].rolling(50).mean()
+        price_df['ma150'] = price_df['close'].rolling(150).mean()
+        price_df['ma200'] = price_df['close'].rolling(200).mean()
+
+        fig2 = go.Figure()
+        fig2.add_trace(go.Scatter(x=price_df['date'], y=price_df['close'],
+                                  name='Close', line=dict(color='white', width=1.5)))
+        fig2.add_trace(go.Scatter(x=price_df['date'], y=price_df['ma50'],
+                                  name='50dma', line=dict(color='#2196F3', width=1, dash='dot')))
+        fig2.add_trace(go.Scatter(x=price_df['date'], y=price_df['ma150'],
+                                  name='150dma', line=dict(color='#FF9800', width=1, dash='dot')))
+        fig2.add_trace(go.Scatter(x=price_df['date'], y=price_df['ma200'],
+                                  name='200dma', line=dict(color='#F44336', width=1.5)))
+        fig2.update_layout(title=f'{symbol} — 1 Year Price Chart',
+                           height=350, template='plotly_dark',
+                           margin=dict(l=0, r=0, t=30, b=0))
+        st.plotly_chart(fig2, use_container_width=True)
+    else:
+        st.caption("Price chart unavailable — price cache empty.")
+
+
+if __name__ == '__main__':
+    main()
