@@ -16,7 +16,7 @@ def check_trend_template(df: pd.DataFrame, rs_rank: float) -> dict:
             'error': str | None,
         }
     """
-    if len(df) < 252:
+    if len(df) < 200:
         return {'criteria': {}, 'criteria_met': 0, 'passes': False, 'error': 'insufficient_data'}
 
     close = df['Close']
@@ -29,8 +29,10 @@ def check_trend_template(df: pd.DataFrame, rs_rank: float) -> dict:
     ma150_now = ma150.iloc[-1]
     ma200_now = ma200.iloc[-1]
 
-    high_52w = close.iloc[-252:].max()
-    low_52w = close.iloc[-252:].min()
+    # Use available data for 52-week window (NSE returns ~249 days for 1y period)
+    window = min(252, len(close))
+    high_52w = close.iloc[-window:].max()
+    low_52w = close.iloc[-window:].min()
 
     ma200_recent = ma200.dropna().iloc[-21:]
     if len(ma200_recent) >= 5:
