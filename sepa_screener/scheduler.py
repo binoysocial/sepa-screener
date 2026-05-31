@@ -128,15 +128,15 @@ def run_pipeline():
             rs_rank = rs_ranks.get(yf_sym, 0.0)
 
             # Store price data to price_cache for chart rendering
-            for row in price_df.reset_index().itertuples():
-                try:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO price_cache VALUES (?,?,?,?,?,?,?)",
-                        (nse_sym, str(row.Date.date()), float(row.Open), float(row.High),
-                         float(row.Low), float(row.Close), int(row.Volume))
-                    )
-                except Exception:
-                    pass
+            price_records = [
+                (nse_sym, str(idx.date()), float(r['Open']), float(r['High']),
+                 float(r['Low']), float(r['Close']), int(r['Volume']))
+                for idx, r in price_df.iterrows()
+            ]
+            conn.executemany(
+                "INSERT OR REPLACE INTO price_cache VALUES (?,?,?,?,?,?,?)",
+                price_records
+            )
             conn.commit()
 
             # Trend Template
