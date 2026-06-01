@@ -4,7 +4,10 @@ import plotly.graph_objects as go
 from pathlib import Path
 from datetime import datetime, timedelta
 
-from sepa_screener.data.db import init_db, get_latest_scores, get_last_run_info, get_price_history
+from sepa_screener.data.db import (
+    init_db, get_latest_scores, get_last_run_info, get_price_history,
+    upsert_kronos_forecast, get_kronos_forecast,
+)
 from sepa_screener.scheduler import start_scheduler, run_pipeline
 
 DB_PATH = Path(__file__).parent / 'sepa.db'
@@ -144,6 +147,52 @@ def main():
         _render_detail(conn, df, selected_symbol)
 
 
+def _render_kronos_forecast(result: dict, price_df) -> None:
+    direction = result['direction']
+    ret = result['expected_return_pct']
+    pred_len = result['pred_len']
+    color = '#00C853' if direction == 'UP' else '#D50000'
+    arrow = '▲' if direction == 'UP' else '▼'
+
+    col1, col2 = st.columns([1, 2])
+    with col1:
+        st.markdown(
+            f'<span style="background:{color};padding:6px 14px;border-radius:6px;'
+            f'color:black;font-weight:bold;font-size:18px">'
+            f'{arrow} {direction} &nbsp; {ret:+.1f}%</span>',
+            unsafe_allow_html=True,
+        )
+    with col2:
+        st.caption(f'Kronos-mini · {pred_len}-day forward forecast')
+
+    forecast_df = result['forecast_df']
+    forecast_df.index = pd.to_datetime(forecast_df.index)
+
+    fig = go.Figure()
+    if price_df is not None and not price_df.empty:
+        last_30 = price_df.tail(30)
+        fig.add_trace(go.Scatter(
+            x=last_30['date'], y=last_30['close'],
+            name='Historical', line=dict(color='white', width=1.5),
+        ))
+    fig.add_trace(go.Scatter(
+        x=forecast_df.index, y=forecast_df['close'],
+        name='Forecast', line=dict(color=color, width=2, dash='dash'),
+    ))
+    if len(forecast_df) > 0:
+        fig.add_vrect(
+            x0=forecast_df.index[0], x1=forecast_df.index[-1],
+            fillcolor=color, opacity=0.05, line_width=0,
+        )
+    fig.update_layout(
+        title=f'Kronos {pred_len}-Day Close Price Forecast',
+        height=300, template='plotly_dark',
+        margin=dict(l=0, r=0, t=30, b=0),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption('⚠️ Kronos forecasts are probabilistic. Not financial advice.')
+
+
 def _render_detail(conn, df: pd.DataFrame, symbol: str):
     row = df[df['symbol'] == symbol].iloc[0].to_dict()
 
@@ -218,6 +267,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str):
     # Price chart
     st.divider()
     price_rows = get_price_history(conn, symbol)
+    price_df = None
     if price_rows:
         price_df = pd.DataFrame(price_rows)
         price_df['date'] = pd.to_datetime(price_df['date'])
@@ -241,6 +291,24 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str):
         st.plotly_chart(fig2, use_container_width=True)
     else:
         st.caption("Price chart unavailable — price cache empty.")
+
+    # Kronos AI forecast section
+    st.divider()
+    st.subheader('\U0001f916 Kronos AI Forecast')
+
+    cached = get_kronos_forecast(conn, symbol)
+    if cached:
+        _render_kronos_forecast(cached, price_df)
+    else:
+        if st.button('\U0001f916 Run Kronos Forecast (20-day)', key=f'kronos_{symbol}'):
+            with st.spinner('Running Kronos AI forecast... (first run: ~60s model download)'):
+                from sepa_screener.engine.kronos_forecast import forecast as _kronos_forecast  # noqa: PLC0415
+                result = _kronos_forecast(price_rows)
+            if result:
+                upsert_kronos_forecast(conn, symbol, result)
+                st.rerun()
+            else:
+                st.error('Kronos forecast failed — check terminal logs.')
 
 
 if __name__ == '__main__':
