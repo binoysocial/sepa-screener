@@ -118,7 +118,7 @@ def analyze_stock(
             float(row['High']),
             float(row['Low']),
             float(row['Close']),
-            int(row['Volume']),
+            int(row['Volume']) if pd.notna(row['Volume']) else 0,
         )
         for idx, row in price_df.iterrows()
     ]

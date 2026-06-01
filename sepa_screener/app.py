@@ -88,6 +88,63 @@ def main():
             st.success('Pipeline complete!')
             st.rerun()
 
+    # ── Ad-hoc stock analysis ────────────────────────────────────────────────
+    st.divider()
+    st.subheader('\U0001f50d Analyze Any NSE Stock')
+    st.caption('Enter any NSE symbol to run a full SEPA analysis on demand.')
+
+    adhoc_col1, adhoc_col2 = st.columns([3, 1])
+    with adhoc_col1:
+        adhoc_input = st.text_input(
+            'NSE Symbol',
+            placeholder='e.g. TCS, RELIANCE, HDFCBANK',
+            key='adhoc_input',
+            label_visibility='collapsed',
+        ).strip().upper()
+    with adhoc_col2:
+        adhoc_clicked = st.button('Analyze', type='primary', key='adhoc_btn')
+
+    if adhoc_clicked:
+        if not adhoc_input:
+            st.warning('Enter an NSE symbol first.')
+        else:
+            with st.spinner(f'Fetching and scoring {adhoc_input}… (~30s if fundamentals uncached)'):
+                adhoc_result = analyze_stock(adhoc_input, conn)
+            if adhoc_result:
+                st.session_state['_adhoc_result'] = adhoc_result
+                st.session_state['_adhoc_symbol'] = adhoc_input
+                st.rerun()
+            else:
+                st.session_state.pop('_adhoc_result', None)
+                st.session_state.pop('_adhoc_symbol', None)
+                st.error(
+                    f'Could not analyze **{adhoc_input}**. '
+                    'Check the symbol is a valid NSE ticker (e.g. TCS, not TCS.NS).'
+                )
+
+    if '_adhoc_result' in st.session_state:
+        adhoc_res = st.session_state['_adhoc_result']
+        adhoc_sym = st.session_state['_adhoc_symbol']
+        adhoc_df = pd.DataFrame([adhoc_res])
+        score_color = (
+            '#00C853' if adhoc_res['total_score'] >= 70
+            else '#FFD600' if adhoc_res['total_score'] >= 55
+            else '#FF6D00' if adhoc_res['total_score'] >= 40
+            else '#D50000'
+        )
+        st.markdown(
+            f'**{adhoc_sym}** — Score: '
+            f'<span style="background:{score_color};padding:2px 8px;border-radius:4px;'
+            f'color:black;font-weight:bold">{adhoc_res["total_score"]}/100</span> &nbsp; '
+            f'Signal: <span style="font-weight:bold">{adhoc_res["signal"]}</span>',
+            unsafe_allow_html=True,
+        )
+        _render_detail(conn, adhoc_df, adhoc_sym, key_prefix='adhoc_')
+        if st.button('Clear result', key='adhoc_clear'):
+            del st.session_state['_adhoc_result']
+            del st.session_state['_adhoc_symbol']
+            st.rerun()
+
     # ── Load and filter data ─────────────────────────────────────────────────
     rows = get_latest_scores(conn)
     if not rows:
@@ -138,61 +195,6 @@ def main():
 
     styled = df_display.style.map(color_signal, subset=['Signal'])
     st.dataframe(styled, use_container_width=True, height=500)
-
-    # ── Ad-hoc stock analysis ────────────────────────────────────────────────
-    st.divider()
-    st.subheader('\U0001f50d Analyze Any NSE Stock')
-    st.caption('Enter any NSE symbol to run a full SEPA analysis on demand.')
-
-    adhoc_col1, adhoc_col2 = st.columns([3, 1])
-    with adhoc_col1:
-        adhoc_input = st.text_input(
-            'NSE Symbol',
-            placeholder='e.g. TCS, RELIANCE, HDFCBANK',
-            key='adhoc_input',
-            label_visibility='collapsed',
-        ).strip().upper()
-    with adhoc_col2:
-        adhoc_clicked = st.button('Analyze', type='primary', key='adhoc_btn')
-
-    if adhoc_clicked:
-        if not adhoc_input:
-            st.warning('Enter an NSE symbol first.')
-        else:
-            with st.spinner(f'Fetching and scoring {adhoc_input}… (~30s if fundamentals uncached)'):
-                adhoc_result = analyze_stock(adhoc_input, conn)
-            if adhoc_result:
-                st.session_state['_adhoc_result'] = adhoc_result
-                st.session_state['_adhoc_symbol'] = adhoc_input
-                st.rerun()
-            else:
-                st.error(
-                    f'Could not analyze **{adhoc_input}**. '
-                    'Check the symbol is a valid NSE ticker (e.g. TCS, not TCS.NS).'
-                )
-
-    if '_adhoc_result' in st.session_state:
-        adhoc_res = st.session_state['_adhoc_result']
-        adhoc_sym = st.session_state['_adhoc_symbol']
-        adhoc_df = pd.DataFrame([adhoc_res])
-        score_color = (
-            '#00C853' if adhoc_res['total_score'] >= 70
-            else '#FFD600' if adhoc_res['total_score'] >= 55
-            else '#FF6D00' if adhoc_res['total_score'] >= 40
-            else '#D50000'
-        )
-        st.markdown(
-            f'**{adhoc_sym}** — Score: '
-            f'<span style="background:{score_color};padding:2px 8px;border-radius:4px;'
-            f'color:black;font-weight:bold">{adhoc_res["total_score"]}/100</span> &nbsp; '
-            f'Signal: <span style="font-weight:bold">{adhoc_res["signal"]}</span>',
-            unsafe_allow_html=True,
-        )
-        _render_detail(conn, adhoc_df, adhoc_sym)
-        if st.button('Clear result', key='adhoc_clear'):
-            del st.session_state['_adhoc_result']
-            del st.session_state['_adhoc_symbol']
-            st.rerun()
 
     # ── Stock detail selector ────────────────────────────────────────────────
     st.divider()
@@ -252,7 +254,7 @@ def _render_kronos_forecast(result: dict, price_df) -> None:
     st.caption('⚠️ Kronos forecasts are probabilistic. Not financial advice.')
 
 
-def _render_detail(conn, df: pd.DataFrame, symbol: str):
+def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
     row = df[df['symbol'] == symbol].iloc[0].to_dict()
 
     col1, col2 = st.columns([1, 2])
@@ -359,7 +361,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str):
     if cached:
         _render_kronos_forecast(cached, price_df)
     else:
-        if st.button('\U0001f916 Run Kronos Forecast (20-day)', key=f'kronos_{symbol}'):
+        if st.button('\U0001f916 Run Kronos Forecast (20-day)', key=f'{key_prefix}kronos_{symbol}'):
             with st.spinner('Running Kronos AI forecast... (first run: ~60s model download)'):
                 from sepa_screener.engine.kronos_forecast import forecast as _kronos_forecast  # noqa: PLC0415
                 result = _kronos_forecast(price_rows)
