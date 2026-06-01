@@ -1,5 +1,6 @@
 import sys
 import logging
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -13,28 +14,32 @@ _DEFAULT_TOKENIZER = "NeoQuasar/Kronos-Tokenizer-2k"
 DEFAULT_PRED_LEN = 20
 
 _predictor = None
+_lock = threading.Lock()
 
 
 def _load_predictor():
     global _predictor
     if _predictor is not None:
         return _predictor
-    if not KRONOS_DIR.exists():
-        raise RuntimeError(
-            f"Kronos not found at {KRONOS_DIR}. "
-            "Run: git clone https://github.com/shiyu-coder/Kronos third_party/kronos"
-        )
-    if str(KRONOS_DIR) not in sys.path:
-        sys.path.insert(0, str(KRONOS_DIR))
-    try:
-        from model import Kronos, KronosTokenizer, KronosPredictor  # noqa: PLC0415
-        tokenizer = KronosTokenizer.from_pretrained(_DEFAULT_TOKENIZER)
-        model = Kronos.from_pretrained(_DEFAULT_MODEL)
-        _predictor = KronosPredictor(model, tokenizer, max_context=2048)
-        logger.info("Kronos-mini predictor loaded")
-        return _predictor
-    except Exception as exc:
-        raise RuntimeError(f"Failed to load Kronos model: {exc}") from exc
+    with _lock:
+        if _predictor is not None:
+            return _predictor
+        if not KRONOS_DIR.exists():
+            raise RuntimeError(
+                f"Kronos not found at {KRONOS_DIR}. "
+                "Run: git clone https://github.com/shiyu-coder/Kronos third_party/kronos"
+            )
+        if str(KRONOS_DIR) not in sys.path:
+            sys.path.append(str(KRONOS_DIR))
+        try:
+            from model import Kronos, KronosTokenizer, KronosPredictor  # noqa: PLC0415
+            tokenizer = KronosTokenizer.from_pretrained(_DEFAULT_TOKENIZER)
+            model = Kronos.from_pretrained(_DEFAULT_MODEL)
+            _predictor = KronosPredictor(model, tokenizer, max_context=2048)
+            logger.info("Kronos-mini predictor loaded")
+            return _predictor
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load Kronos model: {exc}") from exc
 
 
 def forecast(
@@ -75,6 +80,9 @@ def forecast(
         logger.warning("price_rows missing required OHLCV columns")
         return None
 
+    if 'volume' not in df.columns:
+        df['volume'] = 0
+
     last_date = df['date'].iloc[-1]
     y_timestamps = pd.bdate_range(
         start=last_date + pd.Timedelta(days=1), periods=pred_len
@@ -93,13 +101,12 @@ def forecast(
             top_p=0.9,
             sample_count=3,
         )
+        last_close = float(df['close'].iloc[-1])
+        pred_close = float(forecast_df['close'].iloc[-1])
+        expected_return_pct = round((pred_close / last_close - 1) * 100, 2)
     except Exception as exc:
         logger.error("Kronos predict() failed: %s", exc)
         return None
-
-    last_close = float(df['close'].iloc[-1])
-    pred_close = float(forecast_df['close'].iloc[-1])
-    expected_return_pct = round((pred_close / last_close - 1) * 100, 2)
 
     return {
         'forecast_df': forecast_df,
