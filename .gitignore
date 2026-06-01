@@ -7,3 +7,4 @@ scheduler.log
 streamlit_out.txt
 streamlit_err.txt
 pytest_output.txt
+third_party/
