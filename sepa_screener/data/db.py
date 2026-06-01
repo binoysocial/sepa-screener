@@ -1,5 +1,7 @@
 import sqlite3
 import json
+import pandas as pd
+from io import StringIO
 from datetime import datetime
 from typing import Optional
 
@@ -59,6 +61,16 @@ CREATE TABLE IF NOT EXISTS run_log (
     status TEXT,
     stocks_processed INTEGER,
     errors TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kronos_forecasts (
+    symbol TEXT,
+    forecast_date TEXT,
+    pred_len INTEGER,
+    expected_return_pct REAL,
+    direction TEXT,
+    forecast_json TEXT,
+    PRIMARY KEY (symbol, forecast_date)
 );
 """
 
@@ -169,3 +181,34 @@ def get_last_run_info(conn: sqlite3.Connection) -> Optional[dict]:
     if row is None:
         return None
     return dict(row)
+
+def upsert_kronos_forecast(conn: sqlite3.Connection, symbol: str, result: dict) -> None:
+    today = datetime.now().strftime('%Y-%m-%d')
+    forecast_json = result['forecast_df'].to_json(orient='split', date_format='iso')
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO kronos_forecasts
+            (symbol, forecast_date, pred_len, expected_return_pct, direction, forecast_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (symbol, today, result['pred_len'], result['expected_return_pct'],
+         result['direction'], forecast_json),
+    )
+    conn.commit()
+
+
+def get_kronos_forecast(conn: sqlite3.Connection, symbol: str) -> Optional[dict]:
+    today = datetime.now().strftime('%Y-%m-%d')
+    row = conn.execute(
+        "SELECT * FROM kronos_forecasts WHERE symbol=? AND forecast_date=?",
+        (symbol, today),
+    ).fetchone()
+    if row is None:
+        return None
+    forecast_df = pd.read_json(StringIO(row['forecast_json']), orient='split')
+    return {
+        'forecast_df': forecast_df,
+        'expected_return_pct': row['expected_return_pct'],
+        'direction': row['direction'],
+        'pred_len': row['pred_len'],
+    }
