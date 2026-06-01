@@ -12,6 +12,7 @@ from sepa_screener.data.db import (
     upsert_kronos_forecast, get_kronos_forecast,
 )
 from sepa_screener.scheduler import start_scheduler, run_pipeline
+from sepa_screener.engine.adhoc import analyze_stock
 
 DB_PATH = Path(__file__).parent / 'sepa.db'
 
@@ -137,6 +138,61 @@ def main():
 
     styled = df_display.style.map(color_signal, subset=['Signal'])
     st.dataframe(styled, use_container_width=True, height=500)
+
+    # ── Ad-hoc stock analysis ────────────────────────────────────────────────
+    st.divider()
+    st.subheader('\U0001f50d Analyze Any NSE Stock')
+    st.caption('Enter any NSE symbol to run a full SEPA analysis on demand.')
+
+    adhoc_col1, adhoc_col2 = st.columns([3, 1])
+    with adhoc_col1:
+        adhoc_input = st.text_input(
+            'NSE Symbol',
+            placeholder='e.g. TCS, RELIANCE, HDFCBANK',
+            key='adhoc_input',
+            label_visibility='collapsed',
+        ).strip().upper()
+    with adhoc_col2:
+        adhoc_clicked = st.button('Analyze', type='primary', key='adhoc_btn')
+
+    if adhoc_clicked:
+        if not adhoc_input:
+            st.warning('Enter an NSE symbol first.')
+        else:
+            with st.spinner(f'Fetching and scoring {adhoc_input}… (~30s if fundamentals uncached)'):
+                adhoc_result = analyze_stock(adhoc_input, conn)
+            if adhoc_result:
+                st.session_state['_adhoc_result'] = adhoc_result
+                st.session_state['_adhoc_symbol'] = adhoc_input
+                st.rerun()
+            else:
+                st.error(
+                    f'Could not analyze **{adhoc_input}**. '
+                    'Check the symbol is a valid NSE ticker (e.g. TCS, not TCS.NS).'
+                )
+
+    if '_adhoc_result' in st.session_state:
+        adhoc_res = st.session_state['_adhoc_result']
+        adhoc_sym = st.session_state['_adhoc_symbol']
+        adhoc_df = pd.DataFrame([adhoc_res])
+        score_color = (
+            '#00C853' if adhoc_res['total_score'] >= 70
+            else '#FFD600' if adhoc_res['total_score'] >= 55
+            else '#FF6D00' if adhoc_res['total_score'] >= 40
+            else '#D50000'
+        )
+        st.markdown(
+            f'**{adhoc_sym}** — Score: '
+            f'<span style="background:{score_color};padding:2px 8px;border-radius:4px;'
+            f'color:black;font-weight:bold">{adhoc_res["total_score"]}/100</span> &nbsp; '
+            f'Signal: <span style="font-weight:bold">{adhoc_res["signal"]}</span>',
+            unsafe_allow_html=True,
+        )
+        _render_detail(conn, adhoc_df, adhoc_sym)
+        if st.button('Clear result', key='adhoc_clear'):
+            del st.session_state['_adhoc_result']
+            del st.session_state['_adhoc_symbol']
+            st.rerun()
 
     # ── Stock detail selector ────────────────────────────────────────────────
     st.divider()
