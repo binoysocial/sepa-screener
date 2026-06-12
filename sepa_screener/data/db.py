@@ -99,6 +99,7 @@ def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
     # Migrate: create new table with wider PK, copy data, swap
     pred_len_col = 'pred_len' if has_pred_len_col else '20'
     conn.executescript(f"""
+        DROP TABLE IF EXISTS kronos_forecasts_new;
         CREATE TABLE kronos_forecasts_new (
             symbol TEXT,
             forecast_date TEXT,
