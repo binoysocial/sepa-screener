@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS kronos_forecasts (
 );
 """
 
+
 def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
     """Widen kronos_forecasts PK from (symbol, forecast_date) to include pred_len."""
     row = conn.execute(
@@ -83,12 +84,21 @@ def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
     if row is None:
         return  # Table doesn't exist yet; DDL will create with correct schema
     sql = row['sql'] if hasattr(row, 'keys') else row[0]
-    pk_match = _re.search(r'primary\s+key\s*\(([^)]+)\)', sql.lower())
-    if pk_match:
-        pk_cols = [c.strip().strip('"\'') for c in pk_match.group(1).split(',')]
-        if 'pred_len' in pk_cols:
-            return  # Already migrated
-    conn.executescript("""
+
+    # Check if pred_len column exists
+    col_names = [r[1] for r in conn.execute("PRAGMA table_info(kronos_forecasts)").fetchall()]
+    has_pred_len_col = 'pred_len' in col_names
+
+    if has_pred_len_col:
+        pk_match = _re.search(r'primary\s+key\s*\(([^)]+)\)', sql.lower())
+        if pk_match:
+            pk_cols = [c.strip().strip('"\'') for c in pk_match.group(1).split(',')]
+            if 'pred_len' in pk_cols:
+                return  # Already migrated
+
+    # Migrate: create new table with wider PK, copy data, swap
+    pred_len_col = 'pred_len' if has_pred_len_col else '20'
+    conn.executescript(f"""
         CREATE TABLE kronos_forecasts_new (
             symbol TEXT,
             forecast_date TEXT,
@@ -99,7 +109,7 @@ def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (symbol, forecast_date, pred_len)
         );
         INSERT OR IGNORE INTO kronos_forecasts_new
-            SELECT symbol, forecast_date, pred_len,
+            SELECT symbol, forecast_date, {pred_len_col},
                    expected_return_pct, direction, forecast_json
             FROM kronos_forecasts;
         DROP TABLE kronos_forecasts;

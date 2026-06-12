@@ -47,9 +47,7 @@ def test_upsert_overwrites_existing():
     result1 = _make_result()
     upsert_kronos_forecast(conn, 'TCS', result1)
 
-    result2 = _make_result()
-    result2['direction'] = 'DOWN'
-    result2['expected_return_pct'] = -1.2
+    result2 = _make_result(direction='DOWN', ret=-1.2)
     upsert_kronos_forecast(conn, 'TCS', result2)
 
     retrieved = get_kronos_forecast(conn, 'TCS')
@@ -174,3 +172,18 @@ def test_migration_is_idempotent():
     upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=60))
     assert get_kronos_forecast_by_len(conn, 'TCS', 20) is not None
     assert get_kronos_forecast_by_len(conn, 'TCS', 60) is not None
+
+
+def test_get_scan_results_handles_missing_60d():
+    conn = init_db(':memory:')
+    conn.execute("INSERT OR IGNORE INTO stocks VALUES (?,?,?,?,?)",
+                 ('TCS', 'Tata Consultancy', 'IT', 'IT', 'B'))
+    conn.commit()
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=20, ret=5.0))
+    # No 60d forecast inserted
+    results = get_scan_results(conn, top_n=10)
+    assert len(results) == 1
+    assert results[0]['symbol'] == 'TCS'
+    assert results[0]['ret_20d'] == 5.0
+    assert results[0]['ret_60d'] is None  # LEFT JOIN returns None
+    assert results[0]['dir_60d'] is None
