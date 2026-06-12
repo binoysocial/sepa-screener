@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from sepa_screener.data.db import (
     init_db, get_latest_scores, get_last_run_info, get_price_history,
-    upsert_kronos_forecast, get_kronos_forecast,
+    upsert_kronos_forecast, get_kronos_forecast, get_scan_results,
 )
 from sepa_screener.scheduler import start_scheduler, run_pipeline
 from sepa_screener.engine.adhoc import analyze_stock
@@ -39,6 +39,65 @@ def get_scheduler():
 def color_signal(val):
     color = SIGNAL_COLORS.get(val, '#888888')
     return f'background-color: {color}; color: black; font-weight: bold; border-radius: 4px;'
+
+
+def _render_scan_table(results: list[dict]) -> None:
+    df = pd.DataFrame(results)
+    rename_map = {
+        'symbol': 'Symbol', 'name': 'Name', 'sector': 'Sector',
+        'last_close': 'Last Close', 'ret_20d': '20d Return %',
+        'dir_20d': '20d Dir', 'ret_60d': '60d Return %', 'dir_60d': '60d Dir',
+    }
+    available = [c for c in rename_map if c in df.columns]
+    df_display = df[available].rename(columns=rename_map)
+
+    def _color_dir(val):
+        if val == 'UP':
+            return 'background-color: #00C853; color: black; font-weight: bold'
+        if val == 'DOWN':
+            return 'background-color: #D50000; color: white; font-weight: bold'
+        return ''
+
+    style_cols = [c for c in ('20d Dir', '60d Dir') if c in df_display.columns]
+    styled = df_display.style
+    for col in style_cols:
+        styled = styled.map(_color_dir, subset=[col])
+    st.dataframe(styled, use_container_width=True)
+
+
+def _render_kronos_scan_tab(conn) -> None:
+    from sepa_screener.engine.kronos_scan import scan_nse500  # noqa: PLC0415
+
+    st.subheader('\U0001f916 Kronos NSE 500 Scan')
+    st.caption(
+        'Scans all NSE 500 stocks with 20-day and 60-day Kronos-mini forecasts. '
+        'First run ~80 min; same-day revisits are instant (cached).'
+    )
+
+    force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
+    cached_results = get_scan_results(conn, top_n=10)
+
+    if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
+        progress_bar = st.progress(0.0)
+        status = st.empty()
+        try:
+            for done, total, sym in scan_nse500(conn, force=force):
+                progress_bar.progress(done / total)
+                status.text(f'Scanning: {sym} ({done}/{total})')
+        except RuntimeError as exc:
+            st.error(f'Scan failed: {exc}')
+            return
+        progress_bar.empty()
+        status.empty()
+        st.success('Scan complete!')
+        cached_results = get_scan_results(conn, top_n=10)
+        st.rerun()
+
+    if cached_results:
+        st.subheader(f'Top {len(cached_results)} — Ranked by 20-Day Projected Return')
+        _render_scan_table(cached_results)
+    else:
+        st.info('No scan results yet for today. Click "Run Scan" to begin.')
 
 
 def main():
@@ -88,124 +147,127 @@ def main():
             st.success('Pipeline complete!')
             st.rerun()
 
-    # ── Ad-hoc stock analysis ────────────────────────────────────────────────
-    st.divider()
-    st.subheader('\U0001f50d Analyze Any NSE Stock')
-    st.caption('Enter any NSE symbol to run a full SEPA analysis on demand.')
+    tab1, tab2 = st.tabs(['📊 SEPA Screener', '🤖 Kronos Scan'])
 
-    adhoc_col1, adhoc_col2 = st.columns([3, 1])
-    with adhoc_col1:
-        adhoc_input = st.text_input(
-            'NSE Symbol',
-            placeholder='e.g. TCS, RELIANCE, HDFCBANK',
-            key='adhoc_input',
-            label_visibility='collapsed',
-        ).strip().upper()
-    with adhoc_col2:
-        adhoc_clicked = st.button('Analyze', type='primary', key='adhoc_btn')
+    with tab1:
+        # ── Ad-hoc stock analysis ────────────────────────────────────────────
+        st.divider()
+        st.subheader('\U0001f50d Analyze Any NSE Stock')
+        st.caption('Enter any NSE symbol to run a full SEPA analysis on demand.')
 
-    if adhoc_clicked:
-        if not adhoc_input:
-            st.warning('Enter an NSE symbol first.')
-        else:
-            with st.spinner(f'Fetching and scoring {adhoc_input}… (~30s if fundamentals uncached)'):
-                adhoc_result = analyze_stock(adhoc_input, conn)
-            if adhoc_result:
-                st.session_state['_adhoc_result'] = adhoc_result
-                st.session_state['_adhoc_symbol'] = adhoc_input
-                st.rerun()
+        adhoc_col1, adhoc_col2 = st.columns([3, 1])
+        with adhoc_col1:
+            adhoc_input = st.text_input(
+                'NSE Symbol',
+                placeholder='e.g. TCS, RELIANCE, HDFCBANK',
+                key='adhoc_input',
+                label_visibility='collapsed',
+            ).strip().upper()
+        with adhoc_col2:
+            adhoc_clicked = st.button('Analyze', type='primary', key='adhoc_btn')
+
+        if adhoc_clicked:
+            if not adhoc_input:
+                st.warning('Enter an NSE symbol first.')
             else:
-                st.session_state.pop('_adhoc_result', None)
-                st.session_state.pop('_adhoc_symbol', None)
-                st.error(
-                    f'Could not analyze **{adhoc_input}**. '
-                    'Check the symbol is a valid NSE ticker (e.g. TCS, not TCS.NS).'
+                with st.spinner(f'Fetching and scoring {adhoc_input}… (~30s if fundamentals uncached)'):
+                    adhoc_result = analyze_stock(adhoc_input, conn)
+                if adhoc_result:
+                    st.session_state['_adhoc_result'] = adhoc_result
+                    st.session_state['_adhoc_symbol'] = adhoc_input
+                    st.rerun()
+                else:
+                    st.session_state.pop('_adhoc_result', None)
+                    st.session_state.pop('_adhoc_symbol', None)
+                    st.error(
+                        f'Could not analyze **{adhoc_input}**. '
+                        'Check the symbol is a valid NSE ticker (e.g. TCS, not TCS.NS).'
+                    )
+
+        if '_adhoc_result' in st.session_state:
+            adhoc_res = st.session_state['_adhoc_result']
+            adhoc_sym = st.session_state['_adhoc_symbol']
+            adhoc_df = pd.DataFrame([adhoc_res])
+            score_color = (
+                '#00C853' if adhoc_res['total_score'] >= 70
+                else '#FFD600' if adhoc_res['total_score'] >= 55
+                else '#FF6D00' if adhoc_res['total_score'] >= 40
+                else '#D50000'
+            )
+            st.markdown(
+                f'**{adhoc_sym}** — Score: '
+                f'<span style="background:{score_color};padding:2px 8px;border-radius:4px;'
+                f'color:black;font-weight:bold">{adhoc_res["total_score"]}/100</span> &nbsp; '
+                f'Signal: <span style="font-weight:bold">{adhoc_res["signal"]}</span>',
+                unsafe_allow_html=True,
+            )
+            _render_detail(conn, adhoc_df, adhoc_sym, key_prefix='adhoc_')
+            if st.button('Clear result', key='adhoc_clear'):
+                del st.session_state['_adhoc_result']
+                del st.session_state['_adhoc_symbol']
+                st.rerun()
+
+        # ── Load and filter data ─────────────────────────────────────────────
+        rows = get_latest_scores(conn)
+        if not rows:
+            st.info("No scores yet. Click 'Run Now' in the sidebar to fetch data.")
+        else:
+            df = pd.DataFrame(rows)
+
+            if selected_signals:
+                df = df[df['signal'].isin(selected_signals)]
+
+            df = df[df['total_score'] >= min_score]
+
+            if selected_sector != 'All':
+                df = df[df['sector'] == selected_sector]
+
+            df = df.sort_values('total_score', ascending=False).reset_index(drop=True)
+
+            # ── Regime banner ────────────────────────────────────────────────
+            if not df.empty:
+                regime_pts = df['score_regime'].iloc[0]
+                if regime_pts == 15:
+                    regime_label, regime_color = 'Bull Market', '#00C853'
+                elif regime_pts == 10:
+                    regime_label, regime_color = 'Late-Stage Bull', '#FFD600'
+                elif regime_pts == 5:
+                    regime_label, regime_color = 'Correction', '#FF6D00'
+                else:
+                    regime_label, regime_color = 'Bear Market', '#D50000'
+                st.markdown(
+                    f'<div style="background:{regime_color};padding:8px 16px;border-radius:6px;'
+                    f'color:black;font-weight:bold;margin-bottom:12px">Market Regime: {regime_label}</div>',
+                    unsafe_allow_html=True,
                 )
 
-    if '_adhoc_result' in st.session_state:
-        adhoc_res = st.session_state['_adhoc_result']
-        adhoc_sym = st.session_state['_adhoc_symbol']
-        adhoc_df = pd.DataFrame([adhoc_res])
-        score_color = (
-            '#00C853' if adhoc_res['total_score'] >= 70
-            else '#FFD600' if adhoc_res['total_score'] >= 55
-            else '#FF6D00' if adhoc_res['total_score'] >= 40
-            else '#D50000'
-        )
-        st.markdown(
-            f'**{adhoc_sym}** — Score: '
-            f'<span style="background:{score_color};padding:2px 8px;border-radius:4px;'
-            f'color:black;font-weight:bold">{adhoc_res["total_score"]}/100</span> &nbsp; '
-            f'Signal: <span style="font-weight:bold">{adhoc_res["signal"]}</span>',
-            unsafe_allow_html=True,
-        )
-        _render_detail(conn, adhoc_df, adhoc_sym, key_prefix='adhoc_')
-        if st.button('Clear result', key='adhoc_clear'):
-            del st.session_state['_adhoc_result']
-            del st.session_state['_adhoc_symbol']
-            st.rerun()
+            st.subheader(f'Results — {len(df)} stocks')
 
-    # ── Load and filter data ─────────────────────────────────────────────────
-    rows = get_latest_scores(conn)
-    if not rows:
-        st.info("No scores yet. Click 'Run Now' in the sidebar to fetch data.")
-        return
+            display_cols = {
+                'symbol': 'Symbol', 'name': 'Name', 'signal': 'Signal',
+                'total_score': 'Score', 'score_momentum': 'Momentum',
+                'score_technical': 'Technical', 'score_fundamental': 'Fundamental',
+                'score_company': 'Company', 'score_regime': 'Regime',
+                'vcp_contractions': 'VCP Contractions', 'code33_quarters': 'Code33 Qtrs',
+            }
+            available_cols = [c for c in display_cols if c in df.columns]
+            df_display = df[available_cols].rename(columns=display_cols)
+            styled = df_display.style.map(color_signal, subset=['Signal'])
+            st.dataframe(styled, use_container_width=True, height=500)
 
-    df = pd.DataFrame(rows)
+            # ── Stock detail selector ────────────────────────────────────────
+            st.divider()
+            st.subheader('Stock Detail')
+            if not df.empty:
+                selected_symbol = st.selectbox(
+                    'Select stock',
+                    options=df['symbol'].tolist(),
+                    format_func=lambda s: f"{s} — {df.loc[df['symbol']==s,'name'].iloc[0] if 'name' in df.columns and not df.loc[df['symbol']==s,'name'].empty else s}",
+                )
+                _render_detail(conn, df, selected_symbol)
 
-    if selected_signals:
-        df = df[df['signal'].isin(selected_signals)]
-
-    df = df[df['total_score'] >= min_score]
-
-    if selected_sector != 'All':
-        df = df[df['sector'] == selected_sector]
-
-    df = df.sort_values('total_score', ascending=False).reset_index(drop=True)
-
-    # ── Regime banner ────────────────────────────────────────────────────────
-    if not df.empty:
-        regime_pts = df['score_regime'].iloc[0]
-        if regime_pts == 15:
-            regime_label, regime_color = 'Bull Market', '#00C853'
-        elif regime_pts == 10:
-            regime_label, regime_color = 'Late-Stage Bull', '#FFD600'
-        elif regime_pts == 5:
-            regime_label, regime_color = 'Correction', '#FF6D00'
-        else:
-            regime_label, regime_color = 'Bear Market', '#D50000'
-        st.markdown(
-            f'<div style="background:{regime_color};padding:8px 16px;border-radius:6px;'
-            f'color:black;font-weight:bold;margin-bottom:12px">Market Regime: {regime_label}</div>',
-            unsafe_allow_html=True,
-        )
-
-    st.subheader(f'Results — {len(df)} stocks')
-
-    # ── Display table ────────────────────────────────────────────────────────
-    display_cols = {
-        'symbol': 'Symbol', 'name': 'Name', 'signal': 'Signal',
-        'total_score': 'Score', 'score_momentum': 'Momentum',
-        'score_technical': 'Technical', 'score_fundamental': 'Fundamental',
-        'score_company': 'Company', 'score_regime': 'Regime',
-        'vcp_contractions': 'VCP Contractions', 'code33_quarters': 'Code33 Qtrs',
-    }
-    available_cols = [c for c in display_cols if c in df.columns]
-    df_display = df[available_cols].rename(columns=display_cols)
-
-    styled = df_display.style.map(color_signal, subset=['Signal'])
-    st.dataframe(styled, use_container_width=True, height=500)
-
-    # ── Stock detail selector ────────────────────────────────────────────────
-    st.divider()
-    st.subheader('Stock Detail')
-    if not df.empty:
-        selected_symbol = st.selectbox(
-            'Select stock',
-            options=df['symbol'].tolist(),
-            format_func=lambda s: f"{s} — {df.loc[df['symbol']==s,'name'].iloc[0] if 'name' in df.columns and not df.loc[df['symbol']==s,'name'].empty else s}",
-        )
-        _render_detail(conn, df, selected_symbol)
+    with tab2:
+        _render_kronos_scan_tab(conn)
 
 
 def _render_kronos_forecast(result: dict, price_df) -> None:
