@@ -3,23 +3,24 @@ import pytest
 from sepa_screener.data.db import init_db, upsert_kronos_forecast, get_kronos_forecast
 
 
-def _make_result() -> dict:
+# ── updated _make_result (change pred_len default 5→20 and df periods 5→20) ──
+def _make_result(pred_len: int = 20, direction: str = 'UP', ret: float = 2.5) -> dict:
     forecast_df = pd.DataFrame(
         {
-            'open': [101.0] * 5,
-            'high': [103.0] * 5,
-            'low': [99.0] * 5,
-            'close': [102.0] * 5,
-            'volume': [100_000] * 5,
-            'amount': [0.0] * 5,
+            'open': [101.0] * pred_len,
+            'high': [103.0] * pred_len,
+            'low': [99.0] * pred_len,
+            'close': [102.0] * pred_len,
+            'volume': [100_000] * pred_len,
+            'amount': [0.0] * pred_len,
         },
-        index=pd.bdate_range('2025-06-10', periods=5),
+        index=pd.bdate_range('2025-06-10', periods=pred_len),
     )
     return {
         'forecast_df': forecast_df,
-        'expected_return_pct': 2.5,
-        'direction': 'UP',
-        'pred_len': 5,
+        'expected_return_pct': ret,
+        'direction': direction,
+        'pred_len': pred_len,
         'last_close': 99.5,
     }
 
@@ -37,8 +38,8 @@ def test_upsert_and_get_roundtrip():
     assert retrieved is not None
     assert retrieved['direction'] == 'UP'
     assert retrieved['expected_return_pct'] == 2.5
-    assert retrieved['pred_len'] == 5
-    assert len(retrieved['forecast_df']) == 5
+    assert retrieved['pred_len'] == 20          # was 5
+    assert len(retrieved['forecast_df']) == 20   # was 5
 
 
 def test_upsert_overwrites_existing():
@@ -67,3 +68,109 @@ def test_get_different_symbols_independent():
 
     assert get_kronos_forecast(conn, 'TCS')['direction'] == 'UP'
     assert get_kronos_forecast(conn, 'INFY')['direction'] == 'DOWN'
+
+
+# ── new tests ────────────────────────────────────────────────────────────────
+import sqlite3 as _sqlite3
+from sepa_screener.data.db import get_kronos_forecast_by_len, get_scan_results, _maybe_migrate_kronos_pk
+
+
+def test_two_pred_lens_coexist_same_symbol_date():
+    conn = init_db(':memory:')
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=20, ret=5.0))
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=60, ret=8.0))
+    r20 = get_kronos_forecast_by_len(conn, 'TCS', 20)
+    r60 = get_kronos_forecast_by_len(conn, 'TCS', 60)
+    assert r20 is not None
+    assert r60 is not None
+    assert r20['expected_return_pct'] == 5.0
+    assert r60['expected_return_pct'] == 8.0
+
+
+def test_get_kronos_forecast_defaults_to_pred_len_20():
+    conn = init_db(':memory:')
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=20, ret=5.0))
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=60, ret=8.0))
+    result = get_kronos_forecast(conn, 'TCS')
+    assert result is not None
+    assert result['pred_len'] == 20
+    assert result['expected_return_pct'] == 5.0
+
+
+def test_get_kronos_forecast_by_len_returns_none_when_missing():
+    conn = init_db(':memory:')
+    assert get_kronos_forecast_by_len(conn, 'TCS', 20) is None
+    assert get_kronos_forecast_by_len(conn, 'TCS', 60) is None
+
+
+def test_get_scan_results_sorted_by_ret_20d():
+    conn = init_db(':memory:')
+    conn.execute("INSERT OR IGNORE INTO stocks VALUES (?,?,?,?,?)",
+                 ('TCS', 'Tata Consultancy', 'IT', 'IT', 'B'))
+    conn.execute("INSERT OR IGNORE INTO stocks VALUES (?,?,?,?,?)",
+                 ('INFY', 'Infosys', 'IT', 'IT', 'B'))
+    conn.commit()
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=20, ret=3.0))
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=60, ret=7.0))
+    upsert_kronos_forecast(conn, 'INFY', _make_result(pred_len=20, ret=8.0))
+    upsert_kronos_forecast(conn, 'INFY', _make_result(pred_len=60, ret=12.0))
+    results = get_scan_results(conn, top_n=10)
+    assert len(results) == 2
+    assert results[0]['symbol'] == 'INFY'
+    assert results[1]['symbol'] == 'TCS'
+    assert results[0]['ret_20d'] == 8.0
+    assert results[0]['ret_60d'] == 12.0
+    assert results[1]['ret_20d'] == 3.0
+
+
+def test_get_scan_results_respects_top_n():
+    conn = init_db(':memory:')
+    for i, sym in enumerate(['A', 'B', 'C', 'D', 'E']):
+        conn.execute("INSERT OR IGNORE INTO stocks VALUES (?,?,?,?,?)",
+                     (sym, sym, 'X', 'X', 'B'))
+        conn.commit()
+        upsert_kronos_forecast(conn, sym, _make_result(pred_len=20, ret=float(i)))
+        upsert_kronos_forecast(conn, sym, _make_result(pred_len=60, ret=float(i)))
+    results = get_scan_results(conn, top_n=3)
+    assert len(results) == 3
+
+
+def test_migration_preserves_existing_rows():
+    conn = _sqlite3.connect(':memory:')
+    conn.row_factory = _sqlite3.Row
+    conn.execute("""
+        CREATE TABLE kronos_forecasts (
+            symbol TEXT, forecast_date TEXT, pred_len INTEGER,
+            expected_return_pct REAL, direction TEXT, forecast_json TEXT,
+            PRIMARY KEY (symbol, forecast_date)
+        )
+    """)
+    conn.execute(
+        "INSERT INTO kronos_forecasts VALUES (?, ?, ?, ?, ?, ?)",
+        ('TCS', '2026-01-01', 20, 5.0, 'UP', '{}'),
+    )
+    conn.commit()
+    _maybe_migrate_kronos_pk(conn)
+    row = conn.execute(
+        "SELECT * FROM kronos_forecasts WHERE symbol='TCS'"
+    ).fetchone()
+    assert row is not None
+    assert row['expected_return_pct'] == 5.0
+    conn.execute(
+        "INSERT INTO kronos_forecasts VALUES (?, ?, ?, ?, ?, ?)",
+        ('TCS', '2026-01-01', 60, 8.0, 'UP', '{}'),
+    )
+    conn.commit()
+    count = conn.execute(
+        "SELECT COUNT(*) FROM kronos_forecasts WHERE symbol='TCS'"
+    ).fetchone()[0]
+    assert count == 2
+
+
+def test_migration_is_idempotent():
+    conn = init_db(':memory:')
+    _maybe_migrate_kronos_pk(conn)
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=20))
+    upsert_kronos_forecast(conn, 'TCS', _make_result(pred_len=60))
+    assert get_kronos_forecast_by_len(conn, 'TCS', 20) is not None
+    assert get_kronos_forecast_by_len(conn, 'TCS', 60) is not None

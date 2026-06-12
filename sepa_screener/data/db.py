@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import re as _re
 import pandas as pd
 from io import StringIO
 from datetime import datetime
@@ -70,13 +71,47 @@ CREATE TABLE IF NOT EXISTS kronos_forecasts (
     expected_return_pct REAL,
     direction TEXT,
     forecast_json TEXT,
-    PRIMARY KEY (symbol, forecast_date)
+    PRIMARY KEY (symbol, forecast_date, pred_len)
 );
 """
+
+def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
+    """Widen kronos_forecasts PK from (symbol, forecast_date) to include pred_len."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='kronos_forecasts'"
+    ).fetchone()
+    if row is None:
+        return  # Table doesn't exist yet; DDL will create with correct schema
+    sql = row['sql'] if hasattr(row, 'keys') else row[0]
+    pk_match = _re.search(r'primary\s+key\s*\(([^)]+)\)', sql.lower())
+    if pk_match:
+        pk_cols = [c.strip().strip('"\'') for c in pk_match.group(1).split(',')]
+        if 'pred_len' in pk_cols:
+            return  # Already migrated
+    conn.executescript("""
+        CREATE TABLE kronos_forecasts_new (
+            symbol TEXT,
+            forecast_date TEXT,
+            pred_len INTEGER,
+            expected_return_pct REAL,
+            direction TEXT,
+            forecast_json TEXT,
+            PRIMARY KEY (symbol, forecast_date, pred_len)
+        );
+        INSERT OR IGNORE INTO kronos_forecasts_new
+            SELECT symbol, forecast_date, pred_len,
+                   expected_return_pct, direction, forecast_json
+            FROM kronos_forecasts;
+        DROP TABLE kronos_forecasts;
+        ALTER TABLE kronos_forecasts_new RENAME TO kronos_forecasts;
+    """)
+    conn.commit()
+
 
 def init_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    _maybe_migrate_kronos_pk(conn)
     conn.executescript(DDL)
     conn.commit()
     return conn
@@ -197,11 +232,15 @@ def upsert_kronos_forecast(conn: sqlite3.Connection, symbol: str, result: dict) 
     conn.commit()
 
 
-def get_kronos_forecast(conn: sqlite3.Connection, symbol: str) -> Optional[dict]:
+def get_kronos_forecast(conn: sqlite3.Connection, symbol: str, pred_len: int = 20) -> Optional[dict]:
+    return get_kronos_forecast_by_len(conn, symbol, pred_len)
+
+
+def get_kronos_forecast_by_len(conn: sqlite3.Connection, symbol: str, pred_len: int) -> Optional[dict]:
     today = datetime.now().strftime('%Y-%m-%d')
     row = conn.execute(
-        "SELECT * FROM kronos_forecasts WHERE symbol=? AND forecast_date=?",
-        (symbol, today),
+        "SELECT * FROM kronos_forecasts WHERE symbol=? AND forecast_date=? AND pred_len=?",
+        (symbol, today, pred_len),
     ).fetchone()
     if row is None:
         return None
@@ -212,3 +251,35 @@ def get_kronos_forecast(conn: sqlite3.Connection, symbol: str) -> Optional[dict]
         'direction': row['direction'],
         'pred_len': row['pred_len'],
     }
+
+
+def get_scan_results(conn: sqlite3.Connection, top_n: int = 10) -> list[dict]:
+    today = datetime.now().strftime('%Y-%m-%d')
+    rows = conn.execute("""
+        SELECT
+            kf20.symbol,
+            COALESCE(s.name, kf20.symbol) AS name,
+            COALESCE(s.sector, 'Unknown') AS sector,
+            pc.last_close,
+            kf20.expected_return_pct AS ret_20d,
+            kf20.direction AS dir_20d,
+            kf60.expected_return_pct AS ret_60d,
+            kf60.direction AS dir_60d
+        FROM kronos_forecasts kf20
+        LEFT JOIN kronos_forecasts kf60
+            ON kf20.symbol = kf60.symbol
+            AND kf60.forecast_date = kf20.forecast_date
+            AND kf60.pred_len = 60
+        LEFT JOIN stocks s ON kf20.symbol = s.symbol
+        LEFT JOIN (
+            SELECT symbol, close AS last_close
+            FROM price_cache p1
+            WHERE date = (
+                SELECT MAX(date) FROM price_cache p2 WHERE p2.symbol = p1.symbol
+            )
+        ) pc ON kf20.symbol = pc.symbol
+        WHERE kf20.forecast_date = ? AND kf20.pred_len = 20
+        ORDER BY kf20.expected_return_pct DESC
+        LIMIT ?
+    """, (today, top_n)).fetchall()
+    return [dict(r) for r in rows]
