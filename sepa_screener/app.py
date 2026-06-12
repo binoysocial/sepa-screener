@@ -26,6 +26,8 @@ SIGNAL_COLORS = {
 
 SIGNAL_ORDER = ['STRONG BUY', 'BUY', 'WATCHLIST', 'HOLD', 'AVOID']
 
+_SCAN_TOP_N = 10
+
 
 @st.cache_resource
 def get_db():
@@ -75,7 +77,7 @@ def _render_kronos_scan_tab(conn) -> None:
     )
 
     force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
-    cached_results = get_scan_results(conn, top_n=10)
+    cached_results = get_scan_results(conn, top_n=_SCAN_TOP_N)
 
     if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
         progress_bar = st.progress(0.0)
@@ -90,7 +92,6 @@ def _render_kronos_scan_tab(conn) -> None:
         progress_bar.empty()
         status.empty()
         st.success('Scan complete!')
-        cached_results = get_scan_results(conn, top_n=10)
         st.rerun()
 
     if cached_results:
