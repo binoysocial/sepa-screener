@@ -132,3 +132,14 @@ def test_scan_raises_when_nse_fetch_fails():
     with patch('sepa_screener.engine.kronos_scan.get_nifty500_symbols', return_value=[]):
         with pytest.raises(RuntimeError, match='Failed to fetch NSE 500 symbol list'):
             list(scan_nse500(conn))
+
+
+def test_scan_handles_none_forecast():
+    conn = init_db(':memory:')
+    price_rows = _make_price_rows(100)
+    with patch('sepa_screener.engine.kronos_scan.get_nifty500_symbols', return_value=NSE_SYMBOLS), \
+         patch('sepa_screener.engine.kronos_scan.get_price_history', return_value=price_rows), \
+         patch('sepa_screener.engine.kronos_scan.forecast', return_value=None):
+        tuples = list(scan_nse500(conn, pred_lens=[20]))
+    assert len(tuples) == 2                                      # still yields progress
+    assert get_kronos_forecast_by_len(conn, 'TCS', 20) is None  # nothing stored

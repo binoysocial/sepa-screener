@@ -15,7 +15,7 @@ _MIN_PRICE_ROWS = 60
 
 def scan_nse500(
     conn: sqlite3.Connection,
-    pred_lens: Optional[list] = None,
+    pred_lens: Optional[list[int]] = None,
     force: bool = False,
 ) -> Generator[tuple[int, int, str], None, None]:
     """
@@ -35,16 +35,18 @@ def scan_nse500(
     total = len(symbols)
 
     for done, symbol in enumerate(symbols, 1):
+        rows = None
         for pred_len in pred_lens:
             if not force and get_kronos_forecast_by_len(conn, symbol, pred_len) is not None:
                 continue
-            rows = get_price_history(conn, symbol)
+            if rows is None:
+                rows = get_price_history(conn, symbol)
             if len(rows) < _MIN_PRICE_ROWS:
                 logger.warning(
-                    'Skipping %s pred_len=%d: %d rows (need %d)',
-                    symbol, pred_len, len(rows), _MIN_PRICE_ROWS,
+                    'Skipping %s: %d rows (need %d)',
+                    symbol, len(rows), _MIN_PRICE_ROWS,
                 )
-                continue
+                break  # no point trying other pred_lens for this symbol
             result = forecast(rows, pred_len=pred_len)
             if result is None:
                 logger.warning('Kronos returned None for %s pred_len=%d', symbol, pred_len)
