@@ -44,12 +44,12 @@ def score_stock(
     else:
         momentum_pts = 0
 
-    # Category 2: Technical — 0-25 pts
+    # Category 2: Technical — 0-25 pts (TT 0-15 + VCP 0-10)
     criteria_met = trend_result.get('criteria_met', 0)
     if criteria_met == 8:
-        tt_pts = 10
+        tt_pts = 15
     elif criteria_met == 7:
-        tt_pts = 6
+        tt_pts = 9
     else:
         tt_pts = 0
 
@@ -64,11 +64,11 @@ def score_stock(
     if criteria_met < 8:
         vcp_pts = 0  # VCP bonus only valid when Trend Template passes
 
-    technical_pts = min(25, tt_pts + vcp_pts)
+    technical_pts = tt_pts + vcp_pts
 
     # Category 3: Fundamental — 0-25 pts
     code33_q = fund_result.get('code33_quarters', 0)
-    if code33_q >= 4:
+    if code33_q >= 3:
         fund_pts = 15
     elif code33_q >= 2:
         fund_pts = 10
@@ -88,6 +88,9 @@ def score_stock(
         fund_pts += 2
     elif quality_flags >= 3:
         fund_pts -= 10
+
+    if code33_q == 3 and surprise >= 25:
+        fund_pts += 3  # sustained triple-acceleration bonus
 
     fund_pts = max(0, min(25, fund_pts))
 
