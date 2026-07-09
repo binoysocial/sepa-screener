@@ -147,12 +147,15 @@ def _parse_screener_html(html: str) -> Optional[dict]:
             label = cells[0].get_text(strip=True).replace('+', '').strip()
             if label.lower() == row_label.lower():
                 values = []
-                for cell in cells[1:7]:
+                # screener.in lists quarters oldest -> newest; take the
+                # newest 6 and reverse so index 0 = most recent quarter
+                for cell in cells[1:][-6:]:
                     text = cell.get_text(strip=True).replace(',', '').replace('%', '')
                     try:
                         values.append(float(text))
                     except ValueError:
                         values.append(None)
+                values.reverse()
                 while len(values) < 6:
                     values.append(None)
                 return values[:6]
@@ -193,11 +196,12 @@ def _compute_quality_flags(soup: BeautifulSoup, sales: list, net_profit: list) -
             cells = row.find_all('td')
             if cells and 'OPM' in cells[0].get_text():
                 opms = []
-                for cell in cells[1:5]:
+                for cell in cells[1:][-4:]:   # newest 4, chronological
                     try:
                         opms.append(float(cell.get_text(strip=True).replace('%', '')))
                     except ValueError:
                         pass
+                opms.reverse()               # index 0 = most recent
                 if len(opms) >= 3 and opms[0] < opms[1] < opms[2]:
                     flags += 1
                 break
