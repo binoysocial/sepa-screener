@@ -81,7 +81,8 @@ def run_pipeline():
     if not symbols_info:
         logger.error("Failed to fetch Nifty 500 list. Aborting.")
         log_run_complete(conn, run_id, 0, ['FETCH_NIFTY500_FAILED'])
-        return
+        conn.close()
+        raise RuntimeError('Failed to fetch Nifty 500 symbol list')
 
     nse_symbols = [s['symbol'] for s in symbols_info]
     yf_symbols = symbols_to_yf(nse_symbols)
