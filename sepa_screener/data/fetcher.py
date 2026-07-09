@@ -80,15 +80,35 @@ def compute_price_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+RS_WINDOWS = [(63, 0.4), (126, 0.2), (189, 0.2), (252, 0.2)]
+
+
+def weighted_rs_return(close: pd.Series) -> Optional[float]:
+    """
+    IBD-style weighted relative-strength return (%):
+    0.4·3m + 0.2·6m + 0.2·9m + 0.2·12m, weights renormalized over the
+    windows the series actually covers. None if fewer than 127 rows.
+    """
+    if len(close) < 127:
+        return None
+    score, total_w = 0.0, 0.0
+    for window, weight in RS_WINDOWS:
+        if len(close) > window:
+            ret = (close.iloc[-1] / close.iloc[-window - 1] - 1) * 100
+            score += weight * ret
+            total_w += weight
+    return score / total_w if total_w else None
+
+
 def compute_rs_ranks(price_dict: dict[str, pd.DataFrame]) -> dict[str, float]:
     """
-    Compute 6-month return percentile rank for each symbol across the universe.
+    Weighted-return percentile rank for each symbol across the universe.
     Returns dict of yf_symbol -> percentile rank (0-100).
     """
     returns = {}
     for sym, df in price_dict.items():
-        if len(df) >= 126:
-            ret = (df['Close'].iloc[-1] / df['Close'].iloc[-126] - 1) * 100
+        ret = weighted_rs_return(df['Close'])
+        if ret is not None:
             returns[sym] = ret
 
     if not returns:

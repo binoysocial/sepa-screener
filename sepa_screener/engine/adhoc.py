@@ -7,6 +7,7 @@ import pandas as pd
 
 from sepa_screener.data.fetcher import (
     fetch_prices, compute_price_indicators, fetch_fundamentals,
+    weighted_rs_return,
 )
 from sepa_screener.data.db import (
     upsert_stock, upsert_score, upsert_fundamentals, get_fundamentals,
@@ -37,16 +38,13 @@ def _compute_rs_rank(
     conn: sqlite3.Connection,
 ) -> float:
     """
-    Rank nse_symbol's 6-month return (126 bars) as a percentile (0-100)
-    against all symbols currently stored in price_cache.
-    Returns 50.0 if universe is too small.
+    Rank nse_symbol's weighted RS return as a percentile (0-100) against
+    all symbols currently stored in price_cache. Returns 50.0 if the
+    universe is too small or the stock lacks 127 rows of history.
     """
-    if len(price_df) < 126:
+    new_return = weighted_rs_return(price_df['Close'])
+    if new_return is None:
         return 50.0
-
-    new_return = (
-        price_df['Close'].iloc[-1] / price_df['Close'].iloc[-126] - 1
-    ) * 100
 
     cache_df = pd.read_sql(
         "SELECT symbol, date, close FROM price_cache ORDER BY symbol, date",
@@ -55,22 +53,15 @@ def _compute_rs_rank(
     if cache_df.empty:
         return 50.0
 
-    def _sym_return(grp: pd.DataFrame) -> Optional[float]:
-        grp = grp.sort_values('date')
-        if len(grp) < 126:
-            return None
-        return float((grp['close'].iloc[-1] / grp['close'].iloc[-126] - 1) * 100)
-
-    universe = (
-        cache_df[cache_df['symbol'] != nse_symbol]
-        .groupby('symbol', group_keys=False)
-        .apply(_sym_return)
-        .dropna()
-    )
-    if universe.empty:
+    universe = {}
+    for sym, grp in cache_df[cache_df['symbol'] != nse_symbol].groupby('symbol'):
+        ret = weighted_rs_return(grp.sort_values('date')['close'])
+        if ret is not None:
+            universe[sym] = ret
+    if not universe:
         return 50.0
 
-    combined = pd.concat([universe, pd.Series({nse_symbol: new_return})])
+    combined = pd.concat([pd.Series(universe), pd.Series({nse_symbol: new_return})])
     pct_rank = float(combined.rank(pct=True)[nse_symbol] * 100)
     return round(pct_rank, 1)
 
