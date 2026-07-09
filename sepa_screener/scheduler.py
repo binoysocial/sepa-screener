@@ -1,5 +1,6 @@
 import os
 import csv
+import json
 import time
 import logging
 from datetime import date
@@ -80,7 +81,8 @@ def run_pipeline():
     if not symbols_info:
         logger.error("Failed to fetch Nifty 500 list. Aborting.")
         log_run_complete(conn, run_id, 0, ['FETCH_NIFTY500_FAILED'])
-        return
+        conn.close()
+        raise RuntimeError('Failed to fetch Nifty 500 symbol list')
 
     nse_symbols = [s['symbol'] for s in symbols_info]
     yf_symbols = symbols_to_yf(nse_symbols)
@@ -188,6 +190,7 @@ def run_pipeline():
                 'eps_surprise_pct': fund_result['eps_surprise_pct'],
                 'quality_flags': fund_result['quality_flags'],
                 'data_missing': 0,
+                'criteria_json': json.dumps(trend_result['criteria']),
             }
             upsert_score(conn, record)
             processed += 1

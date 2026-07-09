@@ -10,7 +10,7 @@ from sepa_screener.engine.kronos_forecast import forecast
 
 logger = logging.getLogger(__name__)
 
-_MIN_PRICE_ROWS = 60
+_MIN_PRICE_ROWS = 400
 
 
 def scan_nse500(
@@ -21,7 +21,7 @@ def scan_nse500(
     """
     Generator that scans NSE 500 stocks with Kronos forecasts.
     Yields (done, total, symbol) progress tuples.
-    Skips symbols with fewer than 60 price rows in DB.
+    Skips symbols with fewer than 400 price rows in DB.
     Caches results; reruns only uncached pred_lens unless force=True.
     """
     if pred_lens is None:

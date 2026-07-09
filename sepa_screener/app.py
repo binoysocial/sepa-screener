@@ -1,4 +1,6 @@
+import os
 import sys
+import json
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -9,9 +11,9 @@ from datetime import datetime, timedelta
 
 from sepa_screener.data.db import (
     init_db, get_latest_scores, get_last_run_info, get_price_history,
-    upsert_kronos_forecast, get_kronos_forecast, get_scan_results,
+    upsert_kronos_forecast, get_kronos_forecast, get_latest_scan_results,
 )
-from sepa_screener.scheduler import start_scheduler, run_pipeline
+from sepa_screener.data.sync import download_latest_db
 from sepa_screener.engine.adhoc import analyze_stock
 
 DB_PATH = Path(__file__).parent / 'sepa.db'
@@ -29,13 +31,10 @@ SIGNAL_ORDER = ['STRONG BUY', 'BUY', 'WATCHLIST', 'HOLD', 'AVOID']
 _SCAN_TOP_N = 10
 
 
-@st.cache_resource
+@st.cache_resource(ttl=3600)
 def get_db():
+    download_latest_db(str(DB_PATH))  # no-op locally without env vars
     return init_db(str(DB_PATH))
-
-@st.cache_resource
-def get_scheduler():
-    return start_scheduler()
 
 
 def color_signal(val):
@@ -76,41 +75,68 @@ def _render_kronos_scan_tab(conn) -> None:
         'First run ~80 min; same-day revisits are instant (cached).'
     )
 
-    force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
-    cached_results = get_scan_results(conn, top_n=_SCAN_TOP_N)
+    results, scan_date = get_latest_scan_results(conn)
 
-    if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
-        progress_bar = st.progress(0.0)
-        status = st.empty()
-        try:
-            for done, total, sym in scan_nse500(conn, force=force):
-                progress_bar.progress(done / total)
-                status.text(f'Scanning: {sym} ({done}/{total})')
-        except RuntimeError as exc:
-            st.error(f'Scan failed: {exc}')
-            return
-        progress_bar.empty()
-        status.empty()
-        st.success('Scan complete!')
-        st.rerun()
+    if os.environ.get('ENABLE_KRONOS_LIVE'):
+        force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
 
-    if cached_results:
-        st.subheader(f'Top {len(cached_results)} — Ranked by 20-Day Projected Return')
-        _render_scan_table(cached_results)
+        if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
+            progress_bar = st.progress(0.0)
+            status = st.empty()
+            try:
+                for done, total, sym in scan_nse500(conn, force=force):
+                    progress_bar.progress(done / total)
+                    status.text(f'Scanning: {sym} ({done}/{total})')
+            except RuntimeError as exc:
+                st.error(f'Scan failed: {exc}')
+                return
+            progress_bar.empty()
+            status.empty()
+            st.success('Scan complete!')
+            st.rerun()
     else:
-        st.info('No scan results yet for today. Click "Run Scan" to begin.')
+        st.caption(
+            'Live NSE 500 scanning is unavailable in this deployment '
+            '(runs on a low-memory host). Results below come from the '
+            'nightly batch job instead.'
+        )
+
+    if not results:
+        st.info('No scan results yet. The nightly job populates this tab automatically.')
+        return
+
+    st.caption(f'Scan date: {scan_date} · {len(results)} stocks')
+
+    fcol1, fcol2 = st.columns(2)
+    with fcol1:
+        dir_filter = st.selectbox('Direction (20d)', ['All', 'UP', 'DOWN'],
+                                  key='kronos_dir_filter')
+    with fcol2:
+        min_ret = st.number_input('Min 20d return %', value=-100.0, step=1.0,
+                                  key='kronos_min_ret')
+
+    filtered = [
+        r for r in results
+        if (dir_filter == 'All' or r['dir_20d'] == dir_filter)
+        and (r['ret_20d'] is not None and r['ret_20d'] >= min_ret)
+    ]
+
+    st.subheader(f'Top 10 — Ranked by 20-Day Projected Return')
+    _render_scan_table(filtered[:_SCAN_TOP_N])
+
+    with st.expander(f'Full results ({len(filtered)} stocks)'):
+        _render_scan_table(filtered)
 
 
 def main():
     st.set_page_config(page_title='SEPA Screener', layout='wide', page_icon='📈')
     conn = get_db()
-    scheduler = get_scheduler()
 
     # ── Stale data warning ──────────────────────────────────────────────────
     run_info = get_last_run_info(conn)
     if run_info:
         last_run = datetime.fromisoformat(run_info['completed_at']) if run_info.get('completed_at') else None
-        if last_run and datetime.now() - last_run > timedelta(hours=24):
+        if last_run and datetime.now() - last_run > timedelta(hours=96):
             st.warning(f"⚠️ Data may be stale — last updated {last_run.strftime('%Y-%m-%d %H:%M')}")
         elif last_run:
             st.caption(f"Last updated: {last_run.strftime('%Y-%m-%d %H:%M IST')} | {run_info.get('stocks_processed', 0)} stocks processed")
@@ -136,16 +162,11 @@ def main():
         selected_sector = st.selectbox('Sector', ['All'] + sectors)
 
         st.divider()
-        st.subheader('Pipeline')
-
-        next_run = scheduler.get_job('sepa_daily')
-        if next_run and next_run.next_run_time:
-            st.caption(f"Next run: {next_run.next_run_time.strftime('%Y-%m-%d %H:%M IST')}")
-
-        if st.button('▶ Run Now', type='primary'):
-            with st.spinner('Running pipeline... (~15-25 min for full Nifty 500)'):
-                run_pipeline()
-            st.success('Pipeline complete!')
+        st.subheader('Data')
+        if run_info and run_info.get('run_date'):
+            st.caption(f"Data as of: {run_info['run_date']}")
+        if st.button('⟳ Check for newer data'):
+            get_db.clear()
             st.rerun()
 
     tab1, tab2 = st.tabs(['📊 SEPA Screener', '🤖 Kronos Scan'])
@@ -356,7 +377,6 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
     with col2:
         # Trend Template checklist
         st.markdown('**Trend Template (8 Criteria)**')
-        tt_count = row.get('trend_template_count', 0)
         criteria_labels = [
             'Price > 150dma & 200dma',
             '150dma > 200dma',
@@ -367,9 +387,16 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
             'Price ≥ 75% of 52-week high',
             'RS Rank ≥ 70',
         ]
-        for i, label in enumerate(criteria_labels):
-            icon = '✅' if i < tt_count else '❌'
-            st.markdown(f"{icon} {label}")
+        criteria_raw = row.get('criteria_json')
+        parsed_criteria = json.loads(criteria_raw) if criteria_raw else {}
+        if parsed_criteria:
+            passed = list(parsed_criteria.values())
+            for label, ok in zip(criteria_labels, passed):
+                st.markdown(f"{'✅' if ok else '❌'} {label}")
+        else:
+            tt_count = row.get('trend_template_count', 0)
+            st.markdown(f"{tt_count}/8 criteria met "
+                        "(per-criterion detail available after next data refresh)")
 
         st.divider()
         vcp_c = row.get('vcp_contractions', 0)
@@ -382,7 +409,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
         flags = row.get('quality_flags', 0)
         st.markdown(f"**Code 33:** {code33}/3 qualifying quarters")
         if surprise is not None:
-            st.markdown(f"**EPS Surprise (YoY):** {surprise:+.1f}%")
+            st.markdown(f"**EPS YoY growth:** {surprise:+.1f}%")
         if flags > 0:
             st.warning(f"⚠️ Earnings quality flags: {flags} detected")
         else:
@@ -423,7 +450,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
     cached = get_kronos_forecast(conn, symbol)
     if cached:
         _render_kronos_forecast(cached, price_df)
-    else:
+    elif os.environ.get('ENABLE_KRONOS_LIVE'):
         if st.button('\U0001f916 Run Kronos Forecast (20-day)', key=f'{key_prefix}kronos_{symbol}'):
             with st.spinner('Running Kronos AI forecast... (first run: ~60s model download)'):
                 from sepa_screener.engine.kronos_forecast import forecast as _kronos_forecast  # noqa: PLC0415
@@ -433,6 +460,12 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
                 st.rerun()
             else:
                 st.error('Kronos forecast failed — check terminal logs.')
+    else:
+        st.caption(
+            'Live on-demand forecast is unavailable in this deployment '
+            '(runs on a low-memory host). Check the **Kronos Scan** tab — '
+            'nightly batch forecasts cover all NSE 500 stocks.'
+        )
 
 
 if __name__ == '__main__':

@@ -7,4 +7,13 @@ scheduler.log
 streamlit_out.txt
 streamlit_err.txt
 pytest_output.txt
-third_party/
+third_party/*
+!third_party/kronos
+third_party/kronos/*
+!third_party/kronos/model/
+!third_party/kronos/LICENSE
+!third_party/kronos/requirements.txt
+sepa_screener/sepa.db
+pipeline_2y.log
+*.log
+.hf_token

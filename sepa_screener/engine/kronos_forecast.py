@@ -35,7 +35,7 @@ def _load_predictor():
             from model import Kronos, KronosTokenizer, KronosPredictor  # noqa: PLC0415
             tokenizer = KronosTokenizer.from_pretrained(_DEFAULT_TOKENIZER)
             model = Kronos.from_pretrained(_DEFAULT_MODEL)
-            _predictor = KronosPredictor(model, tokenizer, max_context=2048)
+            _predictor = KronosPredictor(model, tokenizer, max_context=512)
             logger.info("Kronos-mini predictor loaded")
             return _predictor
         except Exception as exc:

@@ -83,3 +83,48 @@ def test_insufficient_data_returns_zero():
     result = detect_vcp(df)
     assert result['contraction_count'] == 0
     assert result['confidence'] == 'LOW'
+
+
+def test_vcp_uses_most_recent_swings():
+    """Old wide noise followed by recent clean contractions must be detected.
+
+    Build 126 days: first ~60 days erratic large swings, last ~66 days three
+    successively tighter pullbacks with shrinking volume.
+    """
+    import numpy as np
+    import pandas as pd
+    from sepa_screener.engine.vcp import detect_vcp
+
+    rng = np.random.default_rng(42)
+    # Erratic early phase: big alternating swings with randomized amplitude
+    # (12-20%) so the sequence doesn't itself look like a clean contraction —
+    # a deterministic alternating amplitude would spuriously satisfy the
+    # pairwise contraction check even under the recency bug.
+    early = []
+    price = 100.0
+    for i in range(60):
+        pct = rng.uniform(0.12, 0.20)
+        sign = 1 if i % 2 == 0 else -1
+        price *= (1 + sign * pct)
+        early.append(price)
+    # Recent phase: contractions of ~12%, ~7%, ~3% around rising base
+    recent = []
+    base = early[-1]
+    for amp, seg in [(0.12, 22), (0.07, 22), (0.03, 22)]:
+        for i in range(seg):
+            recent.append(base * (1 + amp * np.sin(np.pi * i / (seg - 1))))
+        base = recent[-1]
+    closes = np.array(early + recent)
+    n = len(closes)
+    vols = np.linspace(2_000_000, 500_000, n)  # contracting volume
+    df = pd.DataFrame({
+        'High': closes * 1.01,
+        'Low': closes * 0.99,
+        'Close': closes,
+        'Volume': vols,
+    }, index=pd.bdate_range('2025-01-01', periods=n))
+
+    result = detect_vcp(df)
+    assert result['contraction_count'] >= 2, (
+        'recent tightening must register even after early noise'
+    )

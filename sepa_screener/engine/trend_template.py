@@ -6,7 +6,7 @@ from scipy import stats
 def check_trend_template(df: pd.DataFrame, rs_rank: float) -> dict:
     """
     df: OHLCV DataFrame with DatetimeIndex, 'Close' and 'Volume' columns, ≥252 rows.
-    rs_rank: percentile rank 0-100 vs universe (6-month return rank).
+    rs_rank: percentile rank 0-100 vs universe (weighted 3/6/9/12-month return rank).
 
     Returns:
         {

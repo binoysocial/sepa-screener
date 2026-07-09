@@ -103,3 +103,38 @@ def test_laggard_industry_penalizes_score():
     result_leader = score_stock('TEST', _trend(), _vcp(), _fund(), 'B', 10, _regime(), 75.0)
     result_laggard = score_stock('TEST', _trend(), _vcp(), _fund(), 'B', 150, _regime(), 75.0)
     assert result_leader['score_company'] > result_laggard['score_company']
+
+
+def test_perfect_stock_scores_exactly_100():
+    from sepa_screener.engine.scoring import score_stock
+    result = score_stock(
+        symbol='X',
+        trend_result={'criteria_met': 8},
+        vcp_result={'contraction_count': 3},
+        fund_result={'code33_quarters': 3, 'eps_surprise_pct': 30.0,
+                     'quality_flags': 0},
+        company_category='A',
+        industry_group_rank=None,
+        regime_result={'regime': 'Bull', 'points': 15},
+        rs_rank=97.0,
+    )
+    assert result['total_score'] == 100
+    assert result['signal'] == 'STRONG BUY'
+    assert result['score_technical'] == 25
+    assert result['score_fundamental'] == 25
+
+
+def test_code33_three_quarters_earns_full_base():
+    from sepa_screener.engine.scoring import score_stock
+    result = score_stock(
+        symbol='X',
+        trend_result={'criteria_met': 8},
+        vcp_result={'contraction_count': 0},
+        fund_result={'code33_quarters': 3, 'eps_surprise_pct': 0.0,
+                     'quality_flags': 1},
+        company_category='B',
+        industry_group_rank=None,
+        regime_result={'regime': 'Bull', 'points': 15},
+        rs_rank=50.0,
+    )
+    assert result['score_fundamental'] == 15  # 15 base, no surprise, no clean bonus

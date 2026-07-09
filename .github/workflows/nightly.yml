@@ -1,0 +1,31 @@
+name: Nightly SEPA + Kronos run
+on:
+  schedule:
+    - cron: '0 12 * * 1-5'   # 17:30 IST, Mon-Fri (after NSE close)
+  workflow_dispatch:
+    inputs:
+      skip_kronos:
+        description: 'Skip Kronos scan (pipeline only)'
+        type: boolean
+        default: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests -q
+      - name: Run nightly pipeline + scan + upload
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SEPA_DATASET_REPO: ${{ vars.SEPA_DATASET_REPO }}
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.skip_kronos }}" = "true" ]; then FLAGS="--skip-kronos"; fi
+          python scripts/run_nightly.py $FLAGS

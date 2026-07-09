@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS daily_scores (
     eps_surprise_pct REAL,
     quality_flags INTEGER,
     data_missing INTEGER DEFAULT 0,
+    criteria_json TEXT,
     UNIQUE(symbol, date)
 );
 
@@ -119,10 +120,24 @@ def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _maybe_add_criteria_json(conn: sqlite3.Connection) -> None:
+    """Additive migration: criteria_json column on daily_scores."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_scores'"
+    ).fetchone()
+    if row is None:
+        return  # DDL will create with the column
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(daily_scores)").fetchall()]
+    if 'criteria_json' not in cols:
+        conn.execute("ALTER TABLE daily_scores ADD COLUMN criteria_json TEXT")
+        conn.commit()
+
+
 def init_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     _maybe_migrate_kronos_pk(conn)
+    _maybe_add_criteria_json(conn)
     conn.executescript(DDL)
     conn.commit()
     return conn
@@ -136,16 +151,18 @@ def upsert_stock(conn: sqlite3.Connection, symbol: str, name: str,
     conn.commit()
 
 def upsert_score(conn: sqlite3.Connection, record: dict) -> None:
+    record = {**record}
+    record.setdefault('criteria_json', None)
     conn.execute("""
         INSERT OR REPLACE INTO daily_scores
         (symbol, date, score_momentum, score_technical, score_fundamental,
          score_company, score_regime, total_score, signal, trend_template_count,
          vcp_contractions, vcp_confidence, code33_quarters, eps_surprise_pct,
-         quality_flags, data_missing)
+         quality_flags, data_missing, criteria_json)
         VALUES (:symbol,:date,:score_momentum,:score_technical,:score_fundamental,
                 :score_company,:score_regime,:total_score,:signal,:trend_template_count,
                 :vcp_contractions,:vcp_confidence,:code33_quarters,:eps_surprise_pct,
-                :quality_flags,:data_missing)
+                :quality_flags,:data_missing,:criteria_json)
     """, record)
     conn.commit()
 
@@ -168,12 +185,21 @@ def upsert_fundamentals(conn: sqlite3.Connection, symbol: str, data: dict) -> No
     ))
     conn.commit()
 
-def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> Optional[dict]:
+def get_fundamentals(conn: sqlite3.Connection, symbol: str,
+                     max_age_days: int = 7) -> Optional[dict]:
     row = conn.execute(
         "SELECT * FROM fundamentals_cache WHERE symbol=?", (symbol,)
     ).fetchone()
     if row is None:
         return None
+    fetched = row['fetched_date']
+    if fetched:
+        try:
+            age = (datetime.now() - datetime.strptime(fetched, '%Y-%m-%d')).days
+            if age > max_age_days:
+                return None
+        except ValueError:
+            return None
     return {
         'eps': [row[f'eps_q{i}'] for i in range(1, 7)],
         'revenue': [row[f'rev_q{i}'] for i in range(1, 7)],
@@ -214,9 +240,10 @@ def log_run_start(conn: sqlite3.Connection) -> int:
 
 def log_run_complete(conn: sqlite3.Connection, run_id: int,
                      stocks_processed: int, errors: list) -> None:
+    status = 'completed_with_errors' if errors else 'success'
     conn.execute(
         "UPDATE run_log SET completed_at=?, status=?, stocks_processed=?, errors=? WHERE id=?",
-        (datetime.now().isoformat(), 'success', stocks_processed, json.dumps(errors), run_id)
+        (datetime.now().isoformat(), status, stocks_processed, json.dumps(errors), run_id)
     )
     conn.commit()
 
@@ -294,3 +321,41 @@ def get_scan_results(conn: sqlite3.Connection, top_n: int = 10) -> list[dict]:
         LIMIT ?
     """, (today, top_n)).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_latest_scan_results(conn: sqlite3.Connection) -> tuple[list[dict], Optional[str]]:
+    """All scan rows for the most recent forecast_date (pred_len=20),
+    ranked by 20-day projected return. Returns ([], None) when no scans."""
+    row = conn.execute(
+        "SELECT MAX(forecast_date) FROM kronos_forecasts WHERE pred_len=20"
+    ).fetchone()
+    scan_date = row[0] if row else None
+    if scan_date is None:
+        return [], None
+    rows = conn.execute("""
+        SELECT
+            kf20.symbol,
+            COALESCE(s.name, kf20.symbol) AS name,
+            COALESCE(s.sector, 'Unknown') AS sector,
+            pc.last_close,
+            kf20.expected_return_pct AS ret_20d,
+            kf20.direction AS dir_20d,
+            kf60.expected_return_pct AS ret_60d,
+            kf60.direction AS dir_60d
+        FROM kronos_forecasts kf20
+        LEFT JOIN kronos_forecasts kf60
+            ON kf20.symbol = kf60.symbol
+            AND kf60.forecast_date = kf20.forecast_date
+            AND kf60.pred_len = 60
+        LEFT JOIN stocks s ON kf20.symbol = s.symbol
+        LEFT JOIN (
+            SELECT symbol, close AS last_close
+            FROM price_cache p1
+            WHERE date = (
+                SELECT MAX(date) FROM price_cache p2 WHERE p2.symbol = p1.symbol
+            )
+        ) pc ON kf20.symbol = pc.symbol
+        WHERE kf20.forecast_date = ? AND kf20.pred_len = 20
+        ORDER BY kf20.expected_return_pct DESC
+    """, (scan_date,)).fetchall()
+    return [dict(r) for r in rows], scan_date

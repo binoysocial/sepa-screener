@@ -19,7 +19,7 @@ SCREENER_HEADERS = {
 }
 
 
-def fetch_prices(yf_symbols: list[str], period: str = "1y") -> dict[str, pd.DataFrame]:
+def fetch_prices(yf_symbols: list[str], period: str = "2y") -> dict[str, pd.DataFrame]:
     """
     Batch-download OHLCV for all symbols. Returns dict of symbol -> DataFrame.
     Symbol format: ['TCS.NS', 'RELIANCE.NS', ...]
@@ -80,15 +80,35 @@ def compute_price_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+RS_WINDOWS = [(63, 0.4), (126, 0.2), (189, 0.2), (252, 0.2)]
+
+
+def weighted_rs_return(close: pd.Series) -> Optional[float]:
+    """
+    IBD-style weighted relative-strength return (%):
+    0.4·3m + 0.2·6m + 0.2·9m + 0.2·12m, weights renormalized over the
+    windows the series actually covers. None if fewer than 127 rows.
+    """
+    if len(close) < 127:
+        return None
+    score, total_w = 0.0, 0.0
+    for window, weight in RS_WINDOWS:
+        if len(close) > window:
+            ret = (close.iloc[-1] / close.iloc[-window - 1] - 1) * 100
+            score += weight * ret
+            total_w += weight
+    return score / total_w if total_w else None
+
+
 def compute_rs_ranks(price_dict: dict[str, pd.DataFrame]) -> dict[str, float]:
     """
-    Compute 6-month return percentile rank for each symbol across the universe.
+    Weighted-return percentile rank for each symbol across the universe.
     Returns dict of yf_symbol -> percentile rank (0-100).
     """
     returns = {}
     for sym, df in price_dict.items():
-        if len(df) >= 126:
-            ret = (df['Close'].iloc[-1] / df['Close'].iloc[-126] - 1) * 100
+        ret = weighted_rs_return(df['Close'])
+        if ret is not None:
             returns[sym] = ret
 
     if not returns:
@@ -147,12 +167,15 @@ def _parse_screener_html(html: str) -> Optional[dict]:
             label = cells[0].get_text(strip=True).replace('+', '').strip()
             if label.lower() == row_label.lower():
                 values = []
-                for cell in cells[1:7]:
+                # screener.in lists quarters oldest -> newest; take the
+                # newest 6 and reverse so index 0 = most recent quarter
+                for cell in cells[1:][-6:]:
                     text = cell.get_text(strip=True).replace(',', '').replace('%', '')
                     try:
                         values.append(float(text))
                     except ValueError:
                         values.append(None)
+                values.reverse()
                 while len(values) < 6:
                     values.append(None)
                 return values[:6]
@@ -193,11 +216,12 @@ def _compute_quality_flags(soup: BeautifulSoup, sales: list, net_profit: list) -
             cells = row.find_all('td')
             if cells and 'OPM' in cells[0].get_text():
                 opms = []
-                for cell in cells[1:5]:
+                for cell in cells[1:][-4:]:   # newest 4, chronological
                     try:
                         opms.append(float(cell.get_text(strip=True).replace('%', '')))
                     except ValueError:
                         pass
+                opms.reverse()               # index 0 = most recent
                 if len(opms) >= 3 and opms[0] < opms[1] < opms[2]:
                     flags += 1
                 break
