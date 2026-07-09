@@ -3,6 +3,46 @@
 **Date:** 2026-07-09
 **Status:** Approved (hosting, data store, repo visibility, fix scope confirmed by user)
 
+## Amendment (2026-07-09, during Task 14 execution): hosting pivot HF Spaces → Render
+
+During deployment it was discovered that Hugging Face's free tier no longer
+supports what this design assumed: `space_sdk='streamlit'` is rejected by
+the creation API outright, and free `cpu-basic` hardware for any
+interactive SDK (Gradio/Docker/Streamlit) now requires a paid PRO
+subscription (confirmed live against the account: `isPro: false`,
+`canPay: false` → `402 Payment Required`). Only fully static Spaces are
+free, which cannot run this Python/Streamlit app.
+
+**Decision (user):** switch app hosting to **Render.com** free web service
+(512 MB RAM / 0.1 CPU, 750 free hours/month, sleeps after 15 min idle).
+The HF Dataset repo (`binoysocial/sepa-screener-data`) is unaffected and
+stays as the data-transport layer — it was already created successfully
+before the Space step failed.
+
+**Consequence:** 512 MB is too little to load `torch` + Kronos-mini for
+live on-demand forecasting in the deployed app. **Decision (user):** drop
+live ad-hoc Kronos forecasting from the deployed app. Ad-hoc analysis stays
+SEPA-only (instant, no torch needed). Kronos forecasts for any of the
+NSE 500 stocks remain available via Tab 2, sourced from the nightly
+GitHub Actions batch scan (which has full RAM and already covers the
+Kronos surface the design promised). `torch`/`einops`/`safetensors` and
+the on-demand Kronos button are gated behind an `ENABLE_KRONOS_LIVE`
+env var (default unset/false) so the Render deployment never imports
+`torch` — running locally with the full `requirements.txt` and the env
+var set still exposes the live button unchanged, for the user's own
+machine.
+
+Updated architecture:
+
+```
+GitHub Actions (unchanged): nightly pipeline + Kronos scan + upload to HF Dataset
+HF Dataset repo (unchanged): sepa.db transport
+Render free web service (replaces HF Space):
+  - requirements-web.txt (slim: no torch/einops/safetensors/matplotlib/tqdm)
+  - render.yaml blueprint, auto-deploy on push to main via Render's GitHub integration
+  - Same app.py, same two tabs; ad-hoc Kronos button hidden by default
+```
+
 ## Goal
 
 Turn the local SEPA + Kronos screener into an always-reachable webapp on free
