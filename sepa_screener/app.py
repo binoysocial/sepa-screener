@@ -75,23 +75,31 @@ def _render_kronos_scan_tab(conn) -> None:
         'First run ~80 min; same-day revisits are instant (cached).'
     )
 
-    force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
     results, scan_date = get_latest_scan_results(conn)
 
-    if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
-        progress_bar = st.progress(0.0)
-        status = st.empty()
-        try:
-            for done, total, sym in scan_nse500(conn, force=force):
-                progress_bar.progress(done / total)
-                status.text(f'Scanning: {sym} ({done}/{total})')
-        except RuntimeError as exc:
-            st.error(f'Scan failed: {exc}')
-            return
-        progress_bar.empty()
-        status.empty()
-        st.success('Scan complete!')
-        st.rerun()
+    if os.environ.get('ENABLE_KRONOS_LIVE'):
+        force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
+
+        if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
+            progress_bar = st.progress(0.0)
+            status = st.empty()
+            try:
+                for done, total, sym in scan_nse500(conn, force=force):
+                    progress_bar.progress(done / total)
+                    status.text(f'Scanning: {sym} ({done}/{total})')
+            except RuntimeError as exc:
+                st.error(f'Scan failed: {exc}')
+                return
+            progress_bar.empty()
+            status.empty()
+            st.success('Scan complete!')
+            st.rerun()
+    else:
+        st.caption(
+            'Live NSE 500 scanning is unavailable in this deployment '
+            '(runs on a low-memory host). Results below come from the '
+            'nightly batch job instead.'
+        )
 
     if not results:
         st.info('No scan results yet. The nightly job populates this tab automatically.')

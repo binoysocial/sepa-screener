@@ -3,7 +3,7 @@ services:
     name: sepa-screener
     runtime: python
     plan: free
-    branch: main
+    branch: master
     buildCommand: pip install -r requirements-web.txt
     startCommand: streamlit run sepa_screener/app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
     envVars:
