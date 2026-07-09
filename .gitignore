@@ -16,3 +16,4 @@ third_party/kronos/*
 sepa_screener/sepa.db
 pipeline_2y.log
 *.log
+.hf_token
