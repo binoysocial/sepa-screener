@@ -73,3 +73,20 @@ def test_run_log(tmp_db):
     info = get_last_run_info(tmp_db)
     assert info['stocks_processed'] == 450
     assert info['status'] == 'success'
+
+def test_get_fundamentals_stale_returns_none():
+    from datetime import datetime, timedelta
+    from sepa_screener.data.db import init_db, upsert_fundamentals, get_fundamentals
+
+    conn = init_db(':memory:')
+    upsert_fundamentals(conn, 'TCS', {'eps': [1] * 6, 'revenue': [2] * 6,
+                                      'margin': [3] * 6})
+    # Fresh -> returned
+    assert get_fundamentals(conn, 'TCS') is not None
+    # Backdate fetched_date by 8 days -> stale
+    old = (datetime.now() - timedelta(days=8)).strftime('%Y-%m-%d')
+    conn.execute("UPDATE fundamentals_cache SET fetched_date=? WHERE symbol='TCS'", (old,))
+    conn.commit()
+    assert get_fundamentals(conn, 'TCS') is None
+    # But still returned when caller allows old data
+    assert get_fundamentals(conn, 'TCS', max_age_days=30) is not None

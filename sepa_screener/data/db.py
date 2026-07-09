@@ -168,12 +168,21 @@ def upsert_fundamentals(conn: sqlite3.Connection, symbol: str, data: dict) -> No
     ))
     conn.commit()
 
-def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> Optional[dict]:
+def get_fundamentals(conn: sqlite3.Connection, symbol: str,
+                     max_age_days: int = 7) -> Optional[dict]:
     row = conn.execute(
         "SELECT * FROM fundamentals_cache WHERE symbol=?", (symbol,)
     ).fetchone()
     if row is None:
         return None
+    fetched = row['fetched_date']
+    if fetched:
+        try:
+            age = (datetime.now() - datetime.strptime(fetched, '%Y-%m-%d')).days
+            if age > max_age_days:
+                return None
+        except ValueError:
+            return None
     return {
         'eps': [row[f'eps_q{i}'] for i in range(1, 7)],
         'revenue': [row[f'rev_q{i}'] for i in range(1, 7)],
