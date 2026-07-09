@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 from pathlib import Path
@@ -441,7 +442,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
     cached = get_kronos_forecast(conn, symbol)
     if cached:
         _render_kronos_forecast(cached, price_df)
-    else:
+    elif os.environ.get('ENABLE_KRONOS_LIVE'):
         if st.button('\U0001f916 Run Kronos Forecast (20-day)', key=f'{key_prefix}kronos_{symbol}'):
             with st.spinner('Running Kronos AI forecast... (first run: ~60s model download)'):
                 from sepa_screener.engine.kronos_forecast import forecast as _kronos_forecast  # noqa: PLC0415
@@ -451,6 +452,12 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
                 st.rerun()
             else:
                 st.error('Kronos forecast failed — check terminal logs.')
+    else:
+        st.caption(
+            'Live on-demand forecast is unavailable in this deployment '
+            '(runs on a low-memory host). Check the **Kronos Scan** tab — '
+            'nightly batch forecasts cover all NSE 500 stocks.'
+        )
 
 
 if __name__ == '__main__':
