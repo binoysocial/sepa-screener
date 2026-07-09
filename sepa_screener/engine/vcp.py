@@ -55,11 +55,9 @@ def detect_vcp(df: pd.DataFrame) -> dict:
             avg_vol = float(volumes[start:end].mean()) if end > start else float(volumes[idx1])
             swings.append({'amplitude': amplitude, 'avg_volume': avg_vol})
 
-    # If we have too many swings, keep only those with consistent alternation
-    # Filter to only consider significant swings
+    # VCP contractions form into the pivot — grade the most recent swings
     if len(swings) > 4:
-        # Keep first 4 swings
-        swings = swings[:4]
+        swings = swings[-4:]
 
     if len(swings) < 2:
         return {'contraction_count': 0, 'confidence': 'LOW', 'swings': []}
