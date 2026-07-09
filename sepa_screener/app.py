@@ -368,8 +368,9 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
             'RS Rank ≥ 70',
         ]
         criteria_raw = row.get('criteria_json')
-        if criteria_raw:
-            passed = list(json.loads(criteria_raw).values())
+        parsed_criteria = json.loads(criteria_raw) if criteria_raw else {}
+        if parsed_criteria:
+            passed = list(parsed_criteria.values())
             for label, ok in zip(criteria_labels, passed):
                 st.markdown(f"{'✅' if ok else '❌'} {label}")
         else:

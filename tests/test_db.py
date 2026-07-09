@@ -127,3 +127,23 @@ def test_upsert_score_without_criteria_json_still_works():
     }
     upsert_score(conn, record)  # must not raise
     assert get_latest_scores(conn)[0]['criteria_json'] is None
+
+
+def test_criteria_json_empty_dict_roundtrips_as_empty_string():
+    import json
+    from sepa_screener.data.db import init_db, upsert_score, get_latest_scores
+
+    conn = init_db(':memory:')
+    record = {
+        'symbol': 'NEWCO', 'date': '2026-07-09',
+        'score_momentum': 0, 'score_technical': 0, 'score_fundamental': 0,
+        'score_company': 10, 'score_regime': 5, 'total_score': 15,
+        'signal': 'AVOID', 'trend_template_count': 0,
+        'vcp_contractions': 0, 'vcp_confidence': 'LOW',
+        'code33_quarters': 0, 'eps_surprise_pct': None, 'quality_flags': 0,
+        'data_missing': 0, 'criteria_json': json.dumps({}),
+    }
+    upsert_score(conn, record)
+    row = get_latest_scores(conn)[0]
+    assert row['criteria_json'] == '{}'
+    assert json.loads(row['criteria_json']) == {}
