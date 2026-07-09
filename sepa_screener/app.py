@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from sepa_screener.data.db import (
     init_db, get_latest_scores, get_last_run_info, get_price_history,
-    upsert_kronos_forecast, get_kronos_forecast, get_scan_results,
+    upsert_kronos_forecast, get_kronos_forecast, get_latest_scan_results,
 )
 from sepa_screener.data.sync import download_latest_db
 from sepa_screener.engine.adhoc import analyze_stock
@@ -75,7 +75,7 @@ def _render_kronos_scan_tab(conn) -> None:
     )
 
     force = st.checkbox("Force refresh today's cache", value=False, key='kronos_scan_force')
-    cached_results = get_scan_results(conn, top_n=_SCAN_TOP_N)
+    results, scan_date = get_latest_scan_results(conn)
 
     if st.button('\U0001f680 Run Scan (NSE 500)', type='primary', key='kronos_scan_btn'):
         progress_bar = st.progress(0.0)
@@ -92,11 +92,31 @@ def _render_kronos_scan_tab(conn) -> None:
         st.success('Scan complete!')
         st.rerun()
 
-    if cached_results:
-        st.subheader(f'Top {len(cached_results)} — Ranked by 20-Day Projected Return')
-        _render_scan_table(cached_results)
-    else:
-        st.info('No scan results yet for today. Click "Run Scan" to begin.')
+    if not results:
+        st.info('No scan results yet. The nightly job populates this tab automatically.')
+        return
+
+    st.caption(f'Scan date: {scan_date} · {len(results)} stocks')
+
+    fcol1, fcol2 = st.columns(2)
+    with fcol1:
+        dir_filter = st.selectbox('Direction (20d)', ['All', 'UP', 'DOWN'],
+                                  key='kronos_dir_filter')
+    with fcol2:
+        min_ret = st.number_input('Min 20d return %', value=-100.0, step=1.0,
+                                  key='kronos_min_ret')
+
+    filtered = [
+        r for r in results
+        if (dir_filter == 'All' or r['dir_20d'] == dir_filter)
+        and (r['ret_20d'] is not None and r['ret_20d'] >= min_ret)
+    ]
+
+    st.subheader(f'Top 10 — Ranked by 20-Day Projected Return')
+    _render_scan_table(filtered[:_SCAN_TOP_N])
+
+    with st.expander(f'Full results ({len(filtered)} stocks)'):
+        _render_scan_table(filtered)
 
 
 def main():

@@ -321,3 +321,41 @@ def get_scan_results(conn: sqlite3.Connection, top_n: int = 10) -> list[dict]:
         LIMIT ?
     """, (today, top_n)).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_latest_scan_results(conn: sqlite3.Connection) -> tuple[list[dict], Optional[str]]:
+    """All scan rows for the most recent forecast_date (pred_len=20),
+    ranked by 20-day projected return. Returns ([], None) when no scans."""
+    row = conn.execute(
+        "SELECT MAX(forecast_date) FROM kronos_forecasts WHERE pred_len=20"
+    ).fetchone()
+    scan_date = row[0] if row else None
+    if scan_date is None:
+        return [], None
+    rows = conn.execute("""
+        SELECT
+            kf20.symbol,
+            COALESCE(s.name, kf20.symbol) AS name,
+            COALESCE(s.sector, 'Unknown') AS sector,
+            pc.last_close,
+            kf20.expected_return_pct AS ret_20d,
+            kf20.direction AS dir_20d,
+            kf60.expected_return_pct AS ret_60d,
+            kf60.direction AS dir_60d
+        FROM kronos_forecasts kf20
+        LEFT JOIN kronos_forecasts kf60
+            ON kf20.symbol = kf60.symbol
+            AND kf60.forecast_date = kf20.forecast_date
+            AND kf60.pred_len = 60
+        LEFT JOIN stocks s ON kf20.symbol = s.symbol
+        LEFT JOIN (
+            SELECT symbol, close AS last_close
+            FROM price_cache p1
+            WHERE date = (
+                SELECT MAX(date) FROM price_cache p2 WHERE p2.symbol = p1.symbol
+            )
+        ) pc ON kf20.symbol = pc.symbol
+        WHERE kf20.forecast_date = ? AND kf20.pred_len = 20
+        ORDER BY kf20.expected_return_pct DESC
+    """, (scan_date,)).fetchall()
+    return [dict(r) for r in rows], scan_date

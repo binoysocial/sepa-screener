@@ -187,3 +187,33 @@ def test_get_scan_results_handles_missing_60d():
     assert results[0]['ret_20d'] == 5.0
     assert results[0]['ret_60d'] is None  # LEFT JOIN returns None
     assert results[0]['dir_60d'] is None
+
+
+def test_get_latest_scan_results_uses_most_recent_date():
+    import pandas as pd
+    from sepa_screener.data.db import init_db, get_latest_scan_results
+
+    conn = init_db(':memory:')
+    fdf = pd.DataFrame({'close': [100.0]}, index=pd.bdate_range('2026-07-10', periods=1))
+    fjson = fdf.to_json(orient='split', date_format='iso')
+    rows = [
+        ('OLD', '2026-07-01', 20, 9.0, 'UP', fjson),
+        ('NEW1', '2026-07-08', 20, 5.0, 'UP', fjson),
+        ('NEW2', '2026-07-08', 20, -2.0, 'DOWN', fjson),
+        ('NEW1', '2026-07-08', 60, 11.0, 'UP', fjson),
+    ]
+    conn.executemany(
+        "INSERT INTO kronos_forecasts VALUES (?,?,?,?,?,?)", rows)
+    conn.commit()
+
+    results, scan_date = get_latest_scan_results(conn)
+    assert scan_date == '2026-07-08'
+    assert [r['symbol'] for r in results] == ['NEW1', 'NEW2']  # ranked by 20d return
+    assert results[0]['ret_60d'] == 11.0
+
+
+def test_get_latest_scan_results_empty_db():
+    from sepa_screener.data.db import init_db, get_latest_scan_results
+    conn = init_db(':memory:')
+    results, scan_date = get_latest_scan_results(conn)
+    assert results == [] and scan_date is None
