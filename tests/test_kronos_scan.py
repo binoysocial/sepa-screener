@@ -7,7 +7,7 @@ from sepa_screener.data.db import init_db, get_kronos_forecast_by_len
 from sepa_screener.engine.kronos_scan import scan_nse500
 
 
-def _make_price_rows(n: int = 100) -> list[dict]:
+def _make_price_rows(n: int = 450) -> list[dict]:
     dates = pd.date_range('2024-01-01', periods=n, freq='B')
     rng = np.random.default_rng(0)
     prices = 100.0 * (1 + (rng.standard_normal(n) * 0.01).cumsum())
@@ -45,7 +45,7 @@ NSE_SYMBOLS = [
 
 def test_scan_yields_progress_tuples():
     conn = init_db(':memory:')
-    price_rows = _make_price_rows(100)
+    price_rows = _make_price_rows(450)
     with patch('sepa_screener.engine.kronos_scan.get_nifty500_symbols', return_value=NSE_SYMBOLS), \
          patch('sepa_screener.engine.kronos_scan.get_price_history', return_value=price_rows), \
          patch('sepa_screener.engine.kronos_scan.forecast',
@@ -57,7 +57,7 @@ def test_scan_yields_progress_tuples():
 
 def test_scan_caches_both_pred_lens():
     conn = init_db(':memory:')
-    price_rows = _make_price_rows(100)
+    price_rows = _make_price_rows(450)
     with patch('sepa_screener.engine.kronos_scan.get_nifty500_symbols', return_value=NSE_SYMBOLS), \
          patch('sepa_screener.engine.kronos_scan.get_price_history', return_value=price_rows), \
          patch('sepa_screener.engine.kronos_scan.forecast',
@@ -83,7 +83,7 @@ def test_scan_skips_symbol_with_insufficient_price_data():
 
 def test_scan_resumes_skipping_cached():
     conn = init_db(':memory:')
-    price_rows = _make_price_rows(100)
+    price_rows = _make_price_rows(450)
     call_count = {'n': 0}
 
     def counting(rows, pred_len):
@@ -106,7 +106,7 @@ def test_scan_resumes_skipping_cached():
 
 def test_scan_force_reruns_cached():
     conn = init_db(':memory:')
-    price_rows = _make_price_rows(100)
+    price_rows = _make_price_rows(450)
     call_count = {'n': 0}
 
     def counting(rows, pred_len):
@@ -136,7 +136,7 @@ def test_scan_raises_when_nse_fetch_fails():
 
 def test_scan_handles_none_forecast():
     conn = init_db(':memory:')
-    price_rows = _make_price_rows(100)
+    price_rows = _make_price_rows(450)
     with patch('sepa_screener.engine.kronos_scan.get_nifty500_symbols', return_value=NSE_SYMBOLS), \
          patch('sepa_screener.engine.kronos_scan.get_price_history', return_value=price_rows), \
          patch('sepa_screener.engine.kronos_scan.forecast', return_value=None):

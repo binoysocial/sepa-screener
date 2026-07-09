@@ -19,7 +19,7 @@ SCREENER_HEADERS = {
 }
 
 
-def fetch_prices(yf_symbols: list[str], period: str = "1y") -> dict[str, pd.DataFrame]:
+def fetch_prices(yf_symbols: list[str], period: str = "2y") -> dict[str, pd.DataFrame]:
     """
     Batch-download OHLCV for all symbols. Returns dict of symbol -> DataFrame.
     Symbol format: ['TCS.NS', 'RELIANCE.NS', ...]
