@@ -1,3 +1,4 @@
+import json
 import logging
 import sqlite3
 from datetime import date
@@ -164,6 +165,7 @@ def analyze_stock(
         'eps_surprise_pct': fund_result['eps_surprise_pct'],
         'quality_flags': fund_result['quality_flags'],
         'data_missing': 0,
+        'criteria_json': json.dumps(trend_result['criteria']),
         # Extra fields expected by _render_detail
         'name': nse_symbol,
         'sector': 'Ad-hoc',

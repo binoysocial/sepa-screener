@@ -1,5 +1,6 @@
 import os
 import csv
+import json
 import time
 import logging
 from datetime import date
@@ -188,6 +189,7 @@ def run_pipeline():
                 'eps_surprise_pct': fund_result['eps_surprise_pct'],
                 'quality_flags': fund_result['quality_flags'],
                 'data_missing': 0,
+                'criteria_json': json.dumps(trend_result['criteria']),
             }
             upsert_score(conn, record)
             processed += 1

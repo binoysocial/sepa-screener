@@ -1,4 +1,5 @@
 import sys
+import json
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -356,7 +357,6 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
     with col2:
         # Trend Template checklist
         st.markdown('**Trend Template (8 Criteria)**')
-        tt_count = row.get('trend_template_count', 0)
         criteria_labels = [
             'Price > 150dma & 200dma',
             '150dma > 200dma',
@@ -367,9 +367,15 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
             'Price ≥ 75% of 52-week high',
             'RS Rank ≥ 70',
         ]
-        for i, label in enumerate(criteria_labels):
-            icon = '✅' if i < tt_count else '❌'
-            st.markdown(f"{icon} {label}")
+        criteria_raw = row.get('criteria_json')
+        if criteria_raw:
+            passed = list(json.loads(criteria_raw).values())
+            for label, ok in zip(criteria_labels, passed):
+                st.markdown(f"{'✅' if ok else '❌'} {label}")
+        else:
+            tt_count = row.get('trend_template_count', 0)
+            st.markdown(f"{tt_count}/8 criteria met "
+                        "(per-criterion detail available after next data refresh)")
 
         st.divider()
         vcp_c = row.get('vcp_contractions', 0)

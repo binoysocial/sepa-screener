@@ -90,3 +90,40 @@ def test_get_fundamentals_stale_returns_none():
     assert get_fundamentals(conn, 'TCS') is None
     # But still returned when caller allows old data
     assert get_fundamentals(conn, 'TCS', max_age_days=30) is not None
+
+
+def test_daily_scores_criteria_json_roundtrip():
+    import json
+    from sepa_screener.data.db import init_db, upsert_score, get_latest_scores
+
+    conn = init_db(':memory:')
+    criteria = {f'c{i}_x': (i % 2 == 0) for i in range(1, 9)}
+    record = {
+        'symbol': 'TCS', 'date': '2026-07-09',
+        'score_momentum': 10, 'score_technical': 15, 'score_fundamental': 10,
+        'score_company': 10, 'score_regime': 10, 'total_score': 55,
+        'signal': 'WATCHLIST', 'trend_template_count': 4,
+        'vcp_contractions': 1, 'vcp_confidence': 'LOW',
+        'code33_quarters': 0, 'eps_surprise_pct': None, 'quality_flags': 0,
+        'data_missing': 0, 'criteria_json': json.dumps(criteria),
+    }
+    upsert_score(conn, record)
+    row = get_latest_scores(conn)[0]
+    assert json.loads(row['criteria_json']) == criteria
+
+
+def test_upsert_score_without_criteria_json_still_works():
+    from sepa_screener.data.db import init_db, upsert_score, get_latest_scores
+
+    conn = init_db(':memory:')
+    record = {
+        'symbol': 'INFY', 'date': '2026-07-09',
+        'score_momentum': 0, 'score_technical': 0, 'score_fundamental': 0,
+        'score_company': 10, 'score_regime': 5, 'total_score': 15,
+        'signal': 'AVOID', 'trend_template_count': 2,
+        'vcp_contractions': 0, 'vcp_confidence': 'LOW',
+        'code33_quarters': 0, 'eps_surprise_pct': None, 'quality_flags': 0,
+        'data_missing': 0,
+    }
+    upsert_score(conn, record)  # must not raise
+    assert get_latest_scores(conn)[0]['criteria_json'] is None

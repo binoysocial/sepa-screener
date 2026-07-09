@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS daily_scores (
     eps_surprise_pct REAL,
     quality_flags INTEGER,
     data_missing INTEGER DEFAULT 0,
+    criteria_json TEXT,
     UNIQUE(symbol, date)
 );
 
@@ -119,10 +120,24 @@ def _maybe_migrate_kronos_pk(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _maybe_add_criteria_json(conn: sqlite3.Connection) -> None:
+    """Additive migration: criteria_json column on daily_scores."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_scores'"
+    ).fetchone()
+    if row is None:
+        return  # DDL will create with the column
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(daily_scores)").fetchall()]
+    if 'criteria_json' not in cols:
+        conn.execute("ALTER TABLE daily_scores ADD COLUMN criteria_json TEXT")
+        conn.commit()
+
+
 def init_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     _maybe_migrate_kronos_pk(conn)
+    _maybe_add_criteria_json(conn)
     conn.executescript(DDL)
     conn.commit()
     return conn
@@ -136,16 +151,18 @@ def upsert_stock(conn: sqlite3.Connection, symbol: str, name: str,
     conn.commit()
 
 def upsert_score(conn: sqlite3.Connection, record: dict) -> None:
+    record = {**record}
+    record.setdefault('criteria_json', None)
     conn.execute("""
         INSERT OR REPLACE INTO daily_scores
         (symbol, date, score_momentum, score_technical, score_fundamental,
          score_company, score_regime, total_score, signal, trend_template_count,
          vcp_contractions, vcp_confidence, code33_quarters, eps_surprise_pct,
-         quality_flags, data_missing)
+         quality_flags, data_missing, criteria_json)
         VALUES (:symbol,:date,:score_momentum,:score_technical,:score_fundamental,
                 :score_company,:score_regime,:total_score,:signal,:trend_template_count,
                 :vcp_contractions,:vcp_confidence,:code33_quarters,:eps_surprise_pct,
-                :quality_flags,:data_missing)
+                :quality_flags,:data_missing,:criteria_json)
     """, record)
     conn.commit()
 
