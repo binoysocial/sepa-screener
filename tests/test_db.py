@@ -72,7 +72,19 @@ def test_run_log(tmp_db):
     log_run_complete(tmp_db, run_id, stocks_processed=450, errors=['BADSTOCK'])
     info = get_last_run_info(tmp_db)
     assert info['stocks_processed'] == 450
-    assert info['status'] == 'success'
+    assert info['status'] == 'completed_with_errors'
+
+def test_log_run_complete_status_reflects_errors():
+    from sepa_screener.data.db import init_db, log_run_start, log_run_complete, get_last_run_info
+
+    conn = init_db(':memory:')
+    rid = log_run_start(conn)
+    log_run_complete(conn, rid, 490, ['TCS', 'INFY'])
+    assert get_last_run_info(conn)['status'] == 'completed_with_errors'
+
+    rid2 = log_run_start(conn)
+    log_run_complete(conn, rid2, 500, [])
+    assert get_last_run_info(conn)['status'] == 'success'
 
 def test_get_fundamentals_stale_returns_none():
     from datetime import datetime, timedelta

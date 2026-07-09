@@ -240,9 +240,10 @@ def log_run_start(conn: sqlite3.Connection) -> int:
 
 def log_run_complete(conn: sqlite3.Connection, run_id: int,
                      stocks_processed: int, errors: list) -> None:
+    status = 'completed_with_errors' if errors else 'success'
     conn.execute(
         "UPDATE run_log SET completed_at=?, status=?, stocks_processed=?, errors=? WHERE id=?",
-        (datetime.now().isoformat(), 'success', stocks_processed, json.dumps(errors), run_id)
+        (datetime.now().isoformat(), status, stocks_processed, json.dumps(errors), run_id)
     )
     conn.commit()
 
