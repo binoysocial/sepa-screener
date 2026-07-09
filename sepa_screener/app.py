@@ -12,7 +12,7 @@ from sepa_screener.data.db import (
     init_db, get_latest_scores, get_last_run_info, get_price_history,
     upsert_kronos_forecast, get_kronos_forecast, get_scan_results,
 )
-from sepa_screener.scheduler import start_scheduler, run_pipeline
+from sepa_screener.data.sync import download_latest_db
 from sepa_screener.engine.adhoc import analyze_stock
 
 DB_PATH = Path(__file__).parent / 'sepa.db'
@@ -30,13 +30,10 @@ SIGNAL_ORDER = ['STRONG BUY', 'BUY', 'WATCHLIST', 'HOLD', 'AVOID']
 _SCAN_TOP_N = 10
 
 
-@st.cache_resource
+@st.cache_resource(ttl=3600)
 def get_db():
+    download_latest_db(str(DB_PATH))  # no-op locally without env vars
     return init_db(str(DB_PATH))
-
-@st.cache_resource
-def get_scheduler():
-    return start_scheduler()
 
 
 def color_signal(val):
@@ -105,13 +102,12 @@ def _render_kronos_scan_tab(conn) -> None:
 def main():
     st.set_page_config(page_title='SEPA Screener', layout='wide', page_icon='📈')
     conn = get_db()
-    scheduler = get_scheduler()
 
     # ── Stale data warning ──────────────────────────────────────────────────
     run_info = get_last_run_info(conn)
     if run_info:
         last_run = datetime.fromisoformat(run_info['completed_at']) if run_info.get('completed_at') else None
-        if last_run and datetime.now() - last_run > timedelta(hours=24):
+        if last_run and datetime.now() - last_run > timedelta(hours=96):
             st.warning(f"⚠️ Data may be stale — last updated {last_run.strftime('%Y-%m-%d %H:%M')}")
         elif last_run:
             st.caption(f"Last updated: {last_run.strftime('%Y-%m-%d %H:%M IST')} | {run_info.get('stocks_processed', 0)} stocks processed")
@@ -137,16 +133,11 @@ def main():
         selected_sector = st.selectbox('Sector', ['All'] + sectors)
 
         st.divider()
-        st.subheader('Pipeline')
-
-        next_run = scheduler.get_job('sepa_daily')
-        if next_run and next_run.next_run_time:
-            st.caption(f"Next run: {next_run.next_run_time.strftime('%Y-%m-%d %H:%M IST')}")
-
-        if st.button('▶ Run Now', type='primary'):
-            with st.spinner('Running pipeline... (~15-25 min for full Nifty 500)'):
-                run_pipeline()
-            st.success('Pipeline complete!')
+        st.subheader('Data')
+        if run_info and run_info.get('run_date'):
+            st.caption(f"Data as of: {run_info['run_date']}")
+        if st.button('⟳ Check for newer data'):
+            get_db.clear()
             st.rerun()
 
     tab1, tab2 = st.tabs(['📊 SEPA Screener', '🤖 Kronos Scan'])
@@ -389,7 +380,7 @@ def _render_detail(conn, df: pd.DataFrame, symbol: str, key_prefix: str = ''):
         flags = row.get('quality_flags', 0)
         st.markdown(f"**Code 33:** {code33}/3 qualifying quarters")
         if surprise is not None:
-            st.markdown(f"**EPS Surprise (YoY):** {surprise:+.1f}%")
+            st.markdown(f"**EPS YoY growth:** {surprise:+.1f}%")
         if flags > 0:
             st.warning(f"⚠️ Earnings quality flags: {flags} detected")
         else:
