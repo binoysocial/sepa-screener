@@ -1,0 +1,17 @@
+streamlit>=1.35
+plotly>=5.20
+pandas>=2.0
+numpy>=1.26
+scipy>=1.11
+yfinance>=0.2.40
+requests>=2.31
+beautifulsoup4>=4.12
+apscheduler>=3.10
+pytz
+huggingface_hub>=0.23
+torch>=2.2
+einops==0.8.1
+safetensors==0.6.2
+matplotlib==3.9.3
+tqdm==4.67.1
+pytest>=8.0
